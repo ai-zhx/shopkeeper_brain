@@ -1,3 +1,0 @@
-目标:创建一个用于模型微调的数据集
-其他项目的数据集地址:E:\LLaMA\LLaMA-Factory\data\dataset_info.json
-根据上述的数据集然后以本项目内容生成严格的数据集,以json格式

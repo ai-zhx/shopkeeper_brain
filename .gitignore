@@ -1,0 +1,39 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Environment files and secrets
+.env
+.env.*
+!.env.example
+knowledge/.env
+knowledge/.env.*
+!knowledge/.env.example
+knowledge/.git.backup/
+
+# Local runtime data and model caches
+knowledge/temp_data/
+knowledge/uploads/
+knowledge/logs/
+*.log
+modelscope_cache/
+huggingface_cache/
+
+# IDE and OS files
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db

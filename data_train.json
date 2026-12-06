@@ -1,0 +1,152 @@
+[
+  {
+    "instruction": "请说明文件上传接口在掌柜智库项目中的作用。",
+    "input": "",
+    "output": "上传文件后创建后台导入任务，并通过 status/{task_id} 查询状态。"
+  },
+  {
+    "instruction": "请说明查询接口在掌柜智库项目中的作用。",
+    "input": "",
+    "output": "查询接口接收 query、session_id 和 is_stream，并返回答案或流式任务标识。"
+  },
+  {
+    "instruction": "请说明导入流程入口在掌柜智库项目中的作用。",
+    "input": "",
+    "output": "导入流程依次完成文件检查、格式转换、图片处理、文档切分、实体识别、向量生成和 Milvus 写入。"
+  },
+  {
+    "instruction": "请说明PDF 转 Markdown在掌柜智库项目中的作用。",
+    "input": "",
+    "output": "PDF 文档会先转换为 Markdown，后续节点以 Markdown 内容继续处理。"
+  },
+  {
+    "instruction": "请说明文档切分在掌柜智库项目中的作用。",
+    "input": "",
+    "output": "文档切分节点将 Markdown 按标题和内容拆分为可检索的知识片段。"
+  },
+  {
+    "instruction": "请说明实体名称识别在掌柜智库项目中的作用。",
+    "input": "",
+    "output": "实体识别用于从文档片段提取产品或设备名称，便于后续精确检索。"
+  },
+  {
+    "instruction": "请说明向量生成在掌柜智库项目中的作用。",
+    "input": "",
+    "output": "向量生成节点把知识片段编码为向量，用于相似度检索。"
+  },
+  {
+    "instruction": "请说明Milvus 导入在掌柜智库项目中的作用。",
+    "input": "",
+    "output": "向量和片段元数据会写入 Milvus 集合，供查询流程召回。"
+  },
+  {
+    "instruction": "请说明产品确认在掌柜智库项目中的作用。",
+    "input": "",
+    "output": "查询时先确认产品名称，并将用户问题改写为包含产品名的独立问题。"
+  },
+  {
+    "instruction": "请说明向量检索在掌柜智库项目中的作用。",
+    "input": "",
+    "output": "向量检索根据问题 embedding 从知识片段集合召回相关内容。"
+  },
+  {
+    "instruction": "请说明HyDE 检索在掌柜智库项目中的作用。",
+    "input": "",
+    "output": "HyDE 节点先生成假设性技术文档，再用其向量辅助检索。"
+  },
+  {
+    "instruction": "请说明RRF 融合在掌柜智库项目中的作用。",
+    "input": "",
+    "output": "RRF 节点融合多个检索结果的排名，降低单一路径召回遗漏。"
+  },
+  {
+    "instruction": "请说明重排序在掌柜智库项目中的作用。",
+    "input": "",
+    "output": "重排序节点使用 reranker 对召回片段按问题相关性重新排序。"
+  },
+  {
+    "instruction": "请说明网络搜索在掌柜智库项目中的作用。",
+    "input": "",
+    "output": "当本地知识不足时，网络搜索节点通过 MCP 获取外部检索结果。"
+  },
+  {
+    "instruction": "请说明答案生成在掌柜智库项目中的作用。",
+    "input": "",
+    "output": "答案节点根据参考片段、历史对话和产品实体生成最终回答。"
+  },
+  {
+    "instruction": "请说明查询状态在掌柜智库项目中的作用。",
+    "input": "",
+    "output": "查询状态包含原始问题、改写问题、实体、检索结果、历史、答案和流式标志。"
+  },
+  {
+    "instruction": "请说明任务状态在掌柜智库项目中的作用。",
+    "input": "",
+    "output": "任务工具记录 processing、completed、failed 状态以及运行中和已完成节点。"
+  },
+  {
+    "instruction": "请说明SSE 流式输出在掌柜智库项目中的作用。",
+    "input": "",
+    "output": "SSE 工具通过任务队列推送节点进度和答案事件，客户端断开时清理队列。"
+  },
+  {
+    "instruction": "请说明会话历史在掌柜智库项目中的作用。",
+    "input": "",
+    "output": "会话历史保存 session_id、角色、文本、改写问题和实体名称。"
+  },
+  {
+    "instruction": "请说明Embedding 配置在掌柜智库项目中的作用。",
+    "input": "",
+    "output": "Embedding 配置用于生成固定维度的文本向量，并服务于 Milvus 相似度搜索。"
+  },
+  {
+    "instruction": "请说明MinIO 存储在掌柜智库项目中的作用。",
+    "input": "",
+    "output": "MinIO 用于保存上传文件和文档图片，知识片段中的图片 URL 指向对象存储。"
+  },
+  {
+    "instruction": "请说明MongoDB 配置在掌柜智库项目中的作用。",
+    "input": "",
+    "output": "项目使用 MongoDB 保存知识库会话或业务元数据，连接参数由环境变量提供。"
+  },
+  {
+    "instruction": "请说明Milvus 配置在掌柜智库项目中的作用。",
+    "input": "",
+    "output": "项目使用 Milvus 保存知识片段向量，集合名称和相似度阈值由环境变量配置。"
+  },
+  {
+    "instruction": "请说明导入任务响应在掌柜智库项目中的作用。",
+    "input": "",
+    "output": "上传接口返回 task_id 和 message，客户端使用 task_id 查询后台任务。"
+  },
+  {
+    "instruction": "请说明查询请求模型在掌柜智库项目中的作用。",
+    "input": "",
+    "output": "QueryRequest 包含必填 query、可选 session_id 和 is_stream 字段。"
+  },
+  {
+    "instruction": "请说明查询响应模型在掌柜智库项目中的作用。",
+    "input": "",
+    "output": "非流式查询响应包含 message、session_id 和 answer。"
+  },
+  {
+    "instruction": "请说明图片处理在掌柜智库项目中的作用。",
+    "input": "",
+    "output": "Markdown 图片处理节点管理文档图片，使图片能够随知识片段被引用。"
+  },
+  {
+    "instruction": "请说明文件检查在掌柜智库项目中的作用。",
+    "input": "",
+    "output": "导入入口检查上传文件并初始化导入状态，异常时终止后续节点。"
+  },
+  {
+    "instruction": "请说明查询服务在掌柜智库项目中的作用。",
+    "input": "",
+    "output": "查询服务负责创建查询任务、调用查询图并返回非流式或流式结果。"
+  },
+  {
+    "instruction": "请说明文件导入服务在掌柜智库项目中的作用。",
+    "input": "",
+    "output": "文件导入服务负责保存上传文件、创建任务并启动导入图。"
+  }
+]

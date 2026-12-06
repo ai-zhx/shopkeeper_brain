@@ -1,0 +1,771 @@
+====day07=========================================================
+问题讨论：
+
+1.对于LLM大模型返回结果，如何处理？
+
+    """
+    llm_client = AIClients.get_llm_openai(False)       # 双检查+锁+单例+延迟加载/立即创建   JOSN格式的字符串
+    商品名: {"item_name": "RS-12 数字万用表"}
+    <class 'str'>
+    chunks数量: 25
+    首个chunk是否含item_name: True
+
+    llm_client = AIClients.get_llm_openai(True)
+    商品名: {"item_name": "RS-12 数字万用表"}
+    <class 'str'>
+    chunks数量: 25
+    首个chunk是否含item_name: True
+
+    response_dict = json.loads(llm_response.content.strip())  #JSON格式字符串,自己处理一下
+    item_name = response_dict.get("item_name")
+    """
+
+                            True                             		False
+    ----------------------------------------------------------------------------
+    客户端 key        		_openllm_json_client           		openllm_text_client
+    response_format   		{"type": "json_object"}            		不设置
+    返回内容          		合法 JSON 字符串                   		普通文本
+    典型场景         		需要结构化数据（如商品名识别等）     	一般性问答、自由文本生成
+
+    两者都是独立的单例客户端，互不干扰
+
+    #调用LLM模型，返回结果其实是AIMessage对象哦
+        llm_response = llm_client.invoke([
+            SystemMessage(content=ITEM_NAME_SYSTEM_PROMPT),
+            HumanMessage(content=user_prompt)
+        ])
+
+2.遍历
+
+    for index, chunk in enumerate(chunks[:item_name_chunks_k]):      需要索引，就用enumerate()
+    for chunk in chunks[:item_name_chunks_k]:  不需要索引情况
+
+    2.1 获取所有行集合，变量去除两端空格   解决  \n\n\n   =>   \n\n
+        #lines: List[str] = md_content.split("\n")
+        lines: List[str] = [p.strip() for p in md_content.split("\n") if p.strip() ]
+
+    2.2 遍历所有行的判断谁优雅
+        is_fence = False
+        for line in lines:
+
+            # 判断#是否在代码围挡中        ~~~ xxx  ~~~          ```yyy```
+            if line.strip().startswith("~~~") or line.strip().startswith("```"): #两次相遇，反转再反转就回来了。
+                #is_fence = True  #不能这样写
+                is_fence = not is_fence  # OK
+
+            # 换种写法也可以，
+            #match = heading_re.match(line) if not in_fence else None
+            #if match:
+
+            match = heading_re.match(line)
+            if heading_re.match(line) and not is_fence:  # 匹配标题
+
+
+3.引用传递：
+
+	1) 深拷贝、浅拷贝 chunks = chunks[0:item_name_chunk_k]    line86         左闭右开
+
+        操作                             第一层容器           嵌套对象        修改嵌套会影响原数据？
+        ----------------------------------------------------------------------------
+        b = a (赋值)                     同一引用             同一引用         ✅ 会
+        b = a.copy() (浅拷贝)            新对象               同一引用         ✅ 会
+        b = a[:] / a[0:k] (切片)         新对象               同一引用         ✅ 会
+        b = copy.copy(a) (浅拷贝)        新对象               同一引用         ✅ 会
+        b = copy.deepcopy(a) (深拷贝)    新对象               新对象           ❌ 不会
+
+4.关于变量类型限制
+
+    dense_vector: List[float]
+    sparse_vector: dict[int, float]
+    dense_vector, sparse_vector = self._embedding_item_name(item_name)
+
+
+====day07=========================================================
+
+今日任务：
+    开发任务：
+        1.将切片向量化
+        2.保存切片数据到milvus
+    测试任务：
+        1.完成导入全流程测试
+
+
+01-掌柜智库_chunks向量化_前置
+
+    切片向量化目标，核心概念，批量处理策略，都是一些介绍
+
+02-掌柜智库_chunks向量化_校验数据_编码实现
+
+    def _validate_state(self, state: ImportGraphState) -> List[Dict[str, Any]]:
+        # 1. 获取chunks
+        chunks = state.get('chunks')
+
+        # 2. 校验chunks类型
+        if not chunks or not isinstance(chunks, list):
+            raise StateFieldError(node_name=self.name, field_name="chunks", expected_type=list)
+
+        # 3. 遍历检验每一个chunk的类型
+        for index, chunk in enumerate(chunks):
+
+            # 校验单个chunk
+            if not isinstance(chunk, dict):
+                raise ValidationError(
+                    message=f"[chunk_{index + 1}] 类型和期望的类型不匹配，实际的类型{type(chunk).__name__}",
+                    node_name=self.name)
+
+        # 4. 返回chunks
+        return chunks
+
+03-掌柜智库_chunks向量化_批量向量化_编码实现
+
+        # 2.获取批量嵌入的阈值
+        embedding_batch_chunk_size = getattr(config, "embedding_batch_size", 16)
+
+        # 3. 准备分批嵌入
+        total_length = len(validated_chunks)
+        final_chunks = []
+        for i in range(0, total_length, embedding_batch_chunk_size):
+            batch = validated_chunks[i:i + embedding_batch_chunk_size]
+            batch_chunks = self._process_batch_chunks(batch, i, total_length)
+            final_chunks.extend(batch_chunks)
+
+        # 4.更新&返回state
+        state['chunks'] = final_chunks
+
+        def _process_batch_chunks(self, batch: List[Dict[str, Any]], start_index: int, total_length: int):
+
+04-掌柜智库_chunks向量化_测试
+
+    1 在state中增加file_dir
+        state = {
+            "file_title": "万用表的使用",
+            "chunks": chunk_content,
+            "file_dir": r"E:\temp_dir\万用表RS-12的使用\auto"
+        }
+
+    2.测试
+        if __name__ == "__main__":
+            setup_logging()
+            base_temp_dir = Path(r"E:\temp_dir\万用表RS-12的使用\auto")
+            input_path = base_temp_dir / "chunks_item_name.json"  #上个节点识别商品名称回填chunks临时存储
+            output_path = base_temp_dir / "chunks_item_name_vector.json" #转换完向量后进行临时存储
+            if not input_path.exists():
+                print(f"找不到输入文件:{input_path}")
+            with open(input_path, 'r', encoding="utf-8") as f:
+                content = json.load(f)
+            state = {
+                "chunks": content
+            }
+
+            node_bge_embedding = BgeEmbeddingChunksNode()
+            process_result = node_bge_embedding.process(state)
+            with open(output_path, 'w', encoding="utf-8") as f:
+                json.dump(process_result, f, ensure_ascii=False, indent=4)
+            print(f"向量生成测试完成,结果已成功保存到:\n{output_path}")
+
+05-掌柜智库_chunks向量数据保存Milvus_前置知识
+
+    +-----------------------+------------------+------------------+
+    |     索引类型           |      适用场景     |      特点         |
+    +-----------------------+------------------+------------------+
+    |   AUTOINDEX           |   稠密向量        | 自动选择最优算法    |
+    |                       |   语义检索        | (HNSW/IVF等)      |
+    +-----------------------+------------------+------------------+
+    | SPARSE_INVERTED_INDEX |   稀疏向量        | 倒排索引           |
+    |                       |   关键词检索      | 高效精确匹配        |
+    +-----------------------+------------------+------------------+
+
+    +------------------+------------------+------------------+
+    |     度量类型      |      公式        |      适用场景     |
+    +------------------+------------------+------------------+
+    |   COSINE         |  cos(a,b)        |   语义相似度      |
+    |   (余弦相似度)    |  = a·b/|a||b|   |   归一化向量      |
+    +------------------+------------------+------------------+
+    |   IP             |  a·b             |   内积计算        |
+    |   (内积)         |  = Σaᵢbᵢ         |   稀疏向量        |
+    +------------------+------------------+------------------+
+    |   L2             |  |a-b|²          |   欧氏距离        |
+    |   (欧氏距离)      |  = Σ(aᵢ-bᵢ)²     |   图像检索        |
+    +------------------+------------------+------------------+
+
+06-掌柜智库_chunks向量数据保存Milvus_编码实现
+07-掌柜智库_chunks向量数据保存Milvus_测试
+08-掌柜智库_chunks向量数据保存Milvus_编排main_graph节点
+
+
+
+***************************** 完整流程测试  6分钟 跑完流程  测试日志请君观看 start ********************************************
+
+
+D:\workspace\python\PythonProject\shopkeeper_brain\knowledge\.venv\Scripts\python.exe -X pycache_prefix=C:\Users\zy\AppData\Local\JetBrains\PyCharm2025.2\cpython-cache C:\Users\zy\AppData\Roaming\JetBrains\PyCharm2025.2\plugins\ai-debugger/python/profiler.py --client 49981 --script C:/Server/JetBrains/PyCharm2025.2.4/plugins/python-ce/helpers/pydev/pydevd.py -- --multiprocess --qt-support=auto --client 127.0.0.1 --port 49980 --file D:\workspace\python\PythonProject\shopkeeper_brain\knowledge\processor\import_process\main_graph.py
+Connected to server 127.0.0.1:49981
+Connected to: <socket.socket fd=1736, family=2, type=1, proto=0, laddr=('127.0.0.1', 49990), raddr=('127.0.0.1', 49980)>.
+Connected to pydev debugger (build 252.27397.106)
+2026-06-22 17:30:38 - import.entry - INFO - --- entry 开始 ---
+2026-06-22 17:30:38 - import.entry - INFO - [step1] [获取文件路径]
+2026-06-22 17:30:38 - import.entry - INFO - [step2] [检查路径]
+2026-06-22 17:30:38 - import.entry - INFO - --- entry 完成 ---
+2026-06-22 17:30:38 - import.pdf_to_md_node - INFO - --- pdf_to_md_node 开始 ---
+2026-06-22 17:30:38 - import.pdf_to_md_node - INFO - [step1] 对状态的路径输入参数进行校验
+2026-06-22 17:30:38 - import.pdf_to_md_node - INFO - [解析的pdf文件完成路径：D:\workspace\python\PythonProject\shopkeeper_brain\knowledge\processor\import_process\temp_dir\万用表RS-12的使用.pdf]
+2026-06-22 17:30:38 - import.pdf_to_md_node - INFO - [解析后MD文件输出目录：D:\workspace\python\PythonProject\shopkeeper_brain\knowledge\processor\import_process\temp_dir]
+2026-06-22 17:30:38 - import.pdf_to_md_node - INFO - [step2] 执行MinerU解析 PDF to MarkDown
+2026-06-22 17:30:47 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:30:47.792 | INFO     | mineru.cli.client:run_orchestrated_cli:901 - Started local mineru-api at http://127.0.0.1:50153
+
+2026-06-22 17:30:56 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:30:56.947 | INFO     | __main__:create_app:234 - Request concurrency limited to 3
+
+2026-06-22 17:30:57 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Start MinerU FastAPI Service: http://127.0.0.1:50153
+
+2026-06-22 17:30:57 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: API documentation: http://127.0.0.1:50153/docs
+
+2026-06-22 17:30:57 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: INFO:     Started server process [16916]
+
+2026-06-22 17:30:57 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: INFO:     Waiting for application startup.
+
+2026-06-22 17:30:57 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: INFO:     Application startup complete.
+
+2026-06-22 17:30:57 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: INFO:     Uvicorn running on http://127.0.0.1:50153 (Press CTRL+C to quit)
+
+2026-06-22 17:30:57 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:30:57.323 | INFO     | mineru.cli.client:run_planned_task:781 - Submitting batch 1/1 | 1 document, 6 pages in this batch | 6 pages total | task#1 [万用表RS-12的使用]
+
+2026-06-22 17:31:08 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:31:08.147 | INFO     | mineru.backend.pipeline.pipeline_analyze:doc_analyze_streaming:205 - Pipeline processing-window multi-file run. doc_count=1, total_pages=6, window_size=64, total_batches=1
+
+2026-06-22 17:31:17 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:31:17.782 | INFO     | mineru.backend.pipeline.pipeline_analyze:doc_analyze_streaming:261 - Pipeline processing window batch 1/1: 6/6 pages, batch_pages=6, doc_slices=doc0:1-6
+
+2026-06-22 17:31:17 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:31:17.830 | INFO     | mineru.backend.pipeline.pipeline_analyze:batch_image_analyze:358 - GPU Memory: 6 GB, Batch Ratio: 2.
+
+2026-06-22 17:31:17 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:31:17.830 | INFO     | mineru.backend.pipeline.model_init:__init__:214 - DocAnalysis init, this may take some times......
+
+2026-06-22 17:31:19 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Downloading Model from https://www.modelscope.cn to directory: D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0
+
+2026-06-22 17:31:19 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:31:19,457 - modelscope - INFO - Creating symbolic link [D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0].
+
+2026-06-22 17:31:19 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:31:19,458 - modelscope - WARNING - Failed to create symbolic link D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0 for D:\models\modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1___0.
+
+2026-06-22 17:31:25 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Downloading Model from https://www.modelscope.cn to directory: D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0
+
+2026-06-22 17:31:26 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:31:26,132 - modelscope - INFO - Creating symbolic link [D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0].
+
+2026-06-22 17:31:26 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:31:26,133 - modelscope - WARNING - Failed to create symbolic link D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0 for D:\models\modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1___0.
+
+2026-06-22 17:31:28 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Downloading Model from https://www.modelscope.cn to directory: D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0
+
+2026-06-22 17:31:28 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:31:28,596 - modelscope - INFO - Creating symbolic link [D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0].
+
+2026-06-22 17:31:28 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:31:28,596 - modelscope - WARNING - Failed to create symbolic link D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0 for D:\models\modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1___0.
+
+2026-06-22 17:31:30 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Downloading Model from https://www.modelscope.cn to directory: D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0
+
+2026-06-22 17:31:30 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:31:30,931 - modelscope - INFO - Creating symbolic link [D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0].
+
+2026-06-22 17:31:30 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:31:30,932 - modelscope - WARNING - Failed to create symbolic link D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0 for D:\models\modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1___0.
+
+2026-06-22 17:31:34 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Downloading Model from https://www.modelscope.cn to directory: D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0
+
+2026-06-22 17:31:34 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:31:34,707 - modelscope - INFO - Creating symbolic link [D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0].
+
+2026-06-22 17:31:34 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:31:34,707 - modelscope - WARNING - Failed to create symbolic link D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0 for D:\models\modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1___0.
+
+2026-06-22 17:31:35 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Downloading Model from https://www.modelscope.cn to directory: D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0
+
+2026-06-22 17:31:36 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:31:36,055 - modelscope - INFO - Creating symbolic link [D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0].
+
+2026-06-22 17:31:36 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:31:36,056 - modelscope - WARNING - Failed to create symbolic link D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0 for D:\models\modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1___0.
+
+2026-06-22 17:31:39 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Downloading Model from https://www.modelscope.cn to directory: D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0
+
+2026-06-22 17:31:39 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:31:39,607 - modelscope - INFO - Creating symbolic link [D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0].
+
+2026-06-22 17:31:39 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:31:39,608 - modelscope - WARNING - Failed to create symbolic link D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0 for D:\models\modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1___0.
+
+2026-06-22 17:31:40 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Downloading Model from https://www.modelscope.cn to directory: D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0
+
+2026-06-22 17:31:41 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:31:41,115 - modelscope - INFO - Creating symbolic link [D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0].
+
+2026-06-22 17:31:41 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:31:41,115 - modelscope - WARNING - Failed to create symbolic link D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0 for D:\models\modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1___0.
+
+2026-06-22 17:31:43 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Downloading Model from https://www.modelscope.cn to directory: D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0
+
+2026-06-22 17:31:44 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:31:44,143 - modelscope - INFO - Creating symbolic link [D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0].
+
+2026-06-22 17:31:44 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:31:44,144 - modelscope - WARNING - Failed to create symbolic link D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0 for D:\models\modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1___0.
+
+2026-06-22 17:31:45 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Downloading Model from https://www.modelscope.cn to directory: D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0
+
+2026-06-22 17:31:45 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:31:45,880 - modelscope - INFO - Creating symbolic link [D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0].
+
+2026-06-22 17:31:45 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:31:45,881 - modelscope - WARNING - Failed to create symbolic link D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0 for D:\models\modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1___0.
+
+2026-06-22 17:31:47 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Downloading Model from https://www.modelscope.cn to directory: D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0
+
+2026-06-22 17:31:47 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:31:47,271 - modelscope - INFO - Creating symbolic link [D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0].
+
+2026-06-22 17:31:47 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:31:47,271 - modelscope - WARNING - Failed to create symbolic link D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0 for D:\models\modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1___0.
+
+2026-06-22 17:31:49 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:31:49.124 | INFO     | mineru.backend.pipeline.model_init:__init__:266 - DocAnalysis init done!
+
+2026-06-22 17:31:49 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:31:49.124 | INFO     | mineru.backend.pipeline.pipeline_analyze:custom_model_init:83 - model init cost: 31.29367232322693
+
+2026-06-22 17:31:49 - import.pdf_to_md_node - INFO - 执行mineru产生的日志:
+
+2026-06-22 17:31:52 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Layout Predict:   0%|          | 0/6 [00:00<?, ?it/s]
+
+2026-06-22 17:31:52 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Layout Predict:  33%|███▎      | 2/6 [00:02<00:05,  1.48s/it]
+
+2026-06-22 17:31:52 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Layout Predict:  67%|██████▋   | 4/6 [00:03<00:01,  1.44it/s]
+
+2026-06-22 17:31:52 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Layout Predict: 100%|██████████| 6/6 [00:03<00:00,  2.30it/s]
+
+2026-06-22 17:31:52 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Layout Predict: 100%|██████████| 6/6 [00:03<00:00,  1.71it/s]
+
+2026-06-22 17:31:53 - import.pdf_to_md_node - INFO - 执行mineru产生的日志:
+
+2026-06-22 17:31:53 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Table-ocr det:   0%|          | 0/3 [00:00<?, ?it/s]
+
+2026-06-22 17:31:53 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Table-ocr det:  67%|██████▋   | 2/3 [00:00<00:00, 13.37it/s]
+
+2026-06-22 17:31:53 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Table-ocr det: 100%|██████████| 3/3 [00:00<00:00, 15.11it/s]
+
+2026-06-22 17:31:54 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Downloading Model from https://www.modelscope.cn to directory: D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0
+
+2026-06-22 17:31:55 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:31:55,141 - modelscope - INFO - Creating symbolic link [D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0].
+
+2026-06-22 17:31:55 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:31:55,142 - modelscope - WARNING - Failed to create symbolic link D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0 for D:\models\modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1___0.
+
+2026-06-22 17:31:56 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Downloading Model from https://www.modelscope.cn to directory: D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0
+
+2026-06-22 17:31:56 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:31:56,561 - modelscope - INFO - Creating symbolic link [D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0].
+
+2026-06-22 17:31:56 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:31:56,562 - modelscope - WARNING - Failed to create symbolic link D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0 for D:\models\modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1___0.
+
+2026-06-22 17:31:58 - import.pdf_to_md_node - INFO - 执行mineru产生的日志:
+
+2026-06-22 17:31:58 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Table-ocr rec ch:   0%|          | 0/79 [00:00<?, ?it/s]
+
+2026-06-22 17:31:59 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Table-ocr rec ch:  15%|█▌        | 12/79 [00:00<00:00, 114.51it/s]
+
+2026-06-22 17:31:59 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Table-ocr rec ch:  38%|███▊      | 30/79 [00:00<00:00, 114.21it/s]
+
+2026-06-22 17:31:59 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Table-ocr rec ch:  61%|██████    | 48/79 [00:00<00:00, 133.90it/s]
+
+2026-06-22 17:31:59 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Table-ocr rec ch:  84%|████████▎ | 66/79 [00:00<00:00, 141.40it/s]
+
+2026-06-22 17:31:59 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Table-ocr rec ch: 100%|██████████| 79/79 [00:00<00:00, 115.08it/s]
+
+2026-06-22 17:31:59 - import.pdf_to_md_node - INFO - 执行mineru产生的日志:
+
+2026-06-22 17:32:00 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Table-wireless Predict:   0%|          | 0/3 [00:00<?, ?it/s]
+
+2026-06-22 17:32:00 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Table-wireless Predict: 100%|██████████| 3/3 [00:00<00:00,  5.09it/s]
+
+2026-06-22 17:32:00 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Table-wireless Predict: 100%|██████████| 3/3 [00:00<00:00,  5.08it/s]
+
+2026-06-22 17:32:00 - import.pdf_to_md_node - INFO - 执行mineru产生的日志:
+
+2026-06-22 17:32:01 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Table-wired Predict:   0%|          | 0/3 [00:00<?, ?it/s]Downloading Model from https://www.modelscope.cn to directory: D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0
+
+2026-06-22 17:32:01 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:32:01,466 - modelscope - INFO - Creating symbolic link [D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0].
+
+2026-06-22 17:32:01 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:32:01,467 - modelscope - WARNING - Failed to create symbolic link D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0 for D:\models\modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1___0.
+
+2026-06-22 17:32:02 - import.pdf_to_md_node - INFO - 执行mineru产生的日志:
+
+2026-06-22 17:32:03 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Table-wired Predict:  33%|███▎      | 1/3 [00:02<00:04,  2.02s/it]
+
+2026-06-22 17:32:03 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Table-wired Predict:  67%|██████▋   | 2/3 [00:03<00:01,  1.74s/it]
+
+2026-06-22 17:32:03 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Table-wired Predict: 100%|██████████| 3/3 [00:03<00:00,  1.06s/it]
+
+2026-06-22 17:32:03 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Table-wired Predict: 100%|██████████| 3/3 [00:03<00:00,  1.27s/it]
+
+2026-06-22 17:32:05 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Downloading Model from https://www.modelscope.cn to directory: D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0
+
+2026-06-22 17:32:05 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:32:05,447 - modelscope - INFO - Creating symbolic link [D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0].
+
+2026-06-22 17:32:05 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:32:05,448 - modelscope - WARNING - Failed to create symbolic link D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0 for D:\models\modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1___0.
+
+2026-06-22 17:32:06 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Downloading Model from https://www.modelscope.cn to directory: D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0
+
+2026-06-22 17:32:06 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:32:06,889 - modelscope - INFO - Creating symbolic link [D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0].
+
+2026-06-22 17:32:06 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:32:06,890 - modelscope - WARNING - Failed to create symbolic link D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0 for D:\models\modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1___0.
+
+2026-06-22 17:32:09 - import.pdf_to_md_node - INFO - 执行mineru产生的日志:
+
+2026-06-22 17:32:09 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: OCR-det ch:   0%|          | 0/24 [00:00<?, ?it/s]
+
+2026-06-22 17:32:09 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: OCR-det ch:   8%|▊         | 2/24 [00:00<00:01, 12.93it/s]
+
+2026-06-22 17:32:09 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: OCR-det ch:  17%|█▋        | 4/24 [00:00<00:01, 14.33it/s]
+
+2026-06-22 17:32:10 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: OCR-det ch:  25%|██▌       | 6/24 [00:00<00:01, 11.26it/s]
+
+2026-06-22 17:32:10 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: OCR-det ch:  33%|███▎      | 8/24 [00:00<00:02,  7.26it/s]
+
+2026-06-22 17:32:10 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: OCR-det ch:  42%|████▏     | 10/24 [00:01<00:01,  9.09it/s]
+
+2026-06-22 17:32:10 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: OCR-det ch:  50%|█████     | 12/24 [00:01<00:01, 10.47it/s]
+
+2026-06-22 17:32:10 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: OCR-det ch:  58%|█████▊    | 14/24 [00:01<00:00, 12.33it/s]
+
+2026-06-22 17:32:10 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: OCR-det ch:  71%|███████   | 17/24 [00:01<00:00, 14.42it/s]
+
+2026-06-22 17:32:10 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: OCR-det ch:  83%|████████▎ | 20/24 [00:01<00:00, 16.15it/s]
+
+2026-06-22 17:32:10 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: OCR-det ch:  92%|█████████▏| 22/24 [00:01<00:00, 16.14it/s]
+
+2026-06-22 17:32:10 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: OCR-det ch: 100%|██████████| 24/24 [00:01<00:00, 13.27it/s]
+
+2026-06-22 17:32:11 - import.pdf_to_md_node - INFO - 执行mineru产生的日志:
+
+2026-06-22 17:32:11 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Seal Predict: 0it [00:00, ?it/s]
+
+2026-06-22 17:32:11 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Seal Predict: 0it [00:00, ?it/s]
+
+2026-06-22 17:32:11 - import.pdf_to_md_node - INFO - 执行mineru产生的日志:
+
+2026-06-22 17:32:11 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Processing pages:   0%|          | 0/6 [00:00<?, ?it/s]
+
+2026-06-22 17:32:11 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Processing pages:  33%|███▎      | 2/6 [00:00<00:00, 15.86it/s]
+
+2026-06-22 17:32:11 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Processing pages:  67%|██████▋   | 4/6 [00:00<00:00, 14.04it/s]
+
+2026-06-22 17:32:12 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Processing pages: 100%|██████████| 6/6 [00:00<00:00, 14.36it/s]Downloading Model from https://www.modelscope.cn to directory: D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0
+
+2026-06-22 17:32:13 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:32:13,169 - modelscope - INFO - Creating symbolic link [D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0].
+
+2026-06-22 17:32:13 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:32:13,169 - modelscope - WARNING - Failed to create symbolic link D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0 for D:\models\modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1___0.
+
+2026-06-22 17:32:14 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Downloading Model from https://www.modelscope.cn to directory: D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0
+
+2026-06-22 17:32:14 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:32:14,582 - modelscope - INFO - Creating symbolic link [D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0].
+
+2026-06-22 17:32:14 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:32:14,583 - modelscope - WARNING - Failed to create symbolic link D:/models/modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1.0 for D:\models\modelscope_cache\models\OpenDataLab\PDF-Extract-Kit-1___0.
+
+2026-06-22 17:32:16 - import.pdf_to_md_node - INFO - 执行mineru产生的日志:
+
+2026-06-22 17:32:16 - import.pdf_to_md_node - INFO - 执行mineru产生的日志:
+
+2026-06-22 17:32:16 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: OCR-rec Predict:   0%|          | 0/14 [00:00<?, ?it/s]
+
+2026-06-22 17:32:16 - import.pdf_to_md_node - INFO - 执行mineru产生的日志:
+
+2026-06-22 17:32:16 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: OCR-rec Predict:  86%|████████▌ | 12/14 [00:00<00:00, 117.83it/s]
+
+2026-06-22 17:32:16 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: OCR-rec Predict: 100%|██████████| 14/14 [00:00<00:00, 107.69it/s]
+
+2026-06-22 17:32:16 - import.pdf_to_md_node - INFO - 执行mineru产生的日志:
+
+2026-06-22 17:32:16 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: Processing pages: 100%|██████████| 6/6 [00:05<00:00,  1.08it/s]
+
+2026-06-22 17:32:17 - import.pdf_to_md_node - INFO - 执行mineru产生的日志: 2026-06-22 17:32:17.628 | INFO     | mineru.cli.client:run_planned_task:832 - Completed batch 1/1 | Processed 6/6 pages | 1 of 1 batch finished | task#1 [万用表RS-12的使用]
+
+2026-06-22 17:32:29 - import.pdf_to_md_node - INFO - 执行mineru产生的日志:
+2026-06-22 17:32:29 - import.pdf_to_md_node - INFO - 执行mineru解析PDF文件成功万用表RS-12的使用.pdf，耗时：110.80秒
+2026-06-22 17:32:29 - import.pdf_to_md_node - INFO - --- pdf_to_md_node 完成 ---
+2026-06-22 17:32:29 - import.md_img_node - INFO - --- md_img_node 开始 ---
+2026-06-22 17:32:29 - import.md_img_node - INFO - [step1] 读取MD文件内容,路径以及图片的目录...
+2026-06-22 17:32:29 - import.md_img_node - INFO - [step2] 准备开始扫描图片目录
+2026-06-22 17:32:29 - import.md_img_node - WARNING - MD文件中未找到图片：2f24c86c5b127fcaa4116bf112526107a61c0ae3e809d56b4f9a53ba6393fc49.jpg的引用
+2026-06-22 17:32:29 - import.md_img_node - WARNING - MD文件中未找到图片：be00152a09b6b695a2bd68eef5941c1d3c7a316e96e14a199429f59139ac8e45.jpg的引用
+2026-06-22 17:32:29 - import.md_img_node - WARNING - MD文件中未找到图片：ee1608830575e0ac527fcbb1e5ae5e4983f505d91ef7564f05fffff8b3f78452.jpg的引用
+2026-06-22 17:32:29 - import.md_img_node - INFO - 找到了13张图片
+2026-06-22 17:32:29 - import.md_img_node - INFO - [step3] VLM生成图片摘要
+2026-06-22 17:32:29 - knowledge.utils.client.base - INFO - OpenAI API 创建成功:https://dashscope.aliyuncs.com/compatible-mode/v1
+2026-06-22 17:32:53 - httpx - INFO - HTTP Request: POST https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions "HTTP/1.1 200 OK"
+2026-06-22 17:32:54 - httpx - INFO - HTTP Request: POST https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions "HTTP/1.1 200 OK"
+2026-06-22 17:32:54 - httpx - INFO - HTTP Request: POST https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions "HTTP/1.1 200 OK"
+2026-06-22 17:32:55 - httpx - INFO - HTTP Request: POST https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions "HTTP/1.1 200 OK"
+2026-06-22 17:32:55 - httpx - INFO - HTTP Request: POST https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions "HTTP/1.1 200 OK"
+2026-06-22 17:32:55 - httpx - INFO - HTTP Request: POST https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions "HTTP/1.1 200 OK"
+2026-06-22 17:32:56 - httpx - INFO - HTTP Request: POST https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions "HTTP/1.1 200 OK"
+2026-06-22 17:32:56 - httpx - INFO - HTTP Request: POST https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions "HTTP/1.1 200 OK"
+2026-06-22 17:32:57 - httpx - INFO - HTTP Request: POST https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions "HTTP/1.1 200 OK"
+2026-06-22 17:32:57 - httpx - INFO - HTTP Request: POST https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions "HTTP/1.1 200 OK"
+2026-06-22 17:32:57 - import.md_img_node - INFO - 达到速率限制，暂停32.51秒...
+2026-06-22 17:33:30 - httpx - INFO - HTTP Request: POST https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions "HTTP/1.1 200 OK"
+2026-06-22 17:33:30 - import.md_img_node - INFO - 达到速率限制，暂停23.69秒...
+2026-06-22 17:33:54 - httpx - INFO - HTTP Request: POST https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions "HTTP/1.1 200 OK"
+2026-06-22 17:33:54 - httpx - INFO - HTTP Request: POST https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions "HTTP/1.1 200 OK"
+2026-06-22 17:33:54 - import.md_img_node - INFO - 生成13张图片摘要
+2026-06-22 17:33:54 - import.md_img_node - INFO - [step4] 上传和替换MD图片
+{'01ff135dc95789f7cb428c34df92a77869db4f4e70b83d663d1c485a17e416c1.jpg': '万用表RS-12测量直流电流接线示意图', '10d2f007e02047a07d46e75a81db7f96811916c0f5ff662fa23ce215dadcbbe1.jpg': '蜂鸣器功能符号指示', '115adcddd73aeacbccd21861a542e8c23f78937f8680317548ea8393bcb0801b.jpg': '中文操作界面标识', '347706d8e5045d76f78334438c01c4b148a953dfe5c5f2f33b1fd269c1be2b1e.jpg': '最大值（MAX）安全标识', '3e257858115a629b9112ea2e2c75344a2c2d01f2e6e110ab28d41809719fc433.jpg': '交流电压测量时表笔正确接入插座金属接口的示意图', '632c904bcd8e56179b983586935012e73ba69ee4aa5182e0afd784c11dd24816.jpg': '直流电流测量接线示意图（10A档位限时不超过30秒）', '7c6088f1ec1b6fa8cb22a3cb79e54c078a31eedca587efda91bb8e8c14021df5.jpg': '万用表RS-12各部件标识示意图', '9cfeb4ba44a7b657a15c5adae9ef70dbe187ae36f6a29b51ff71406e133b2f74.jpg': '注意安全警示标志', '9e644c97f29cff6b9e2c1e64c7c4ccfddbf01e67dbf9ba2441f312db1b509f83.jpg': '高压电击危险警示符号', 'b3c6d4adad3a88b2cffb81c839603e1da5d0c88856602c66e02c91ec28ff2a89.jpg': '安全标识示意图（含警告与注意符号说明）', 'c71754d5d170bdaf9ef786ead1e68e3236f35d0de513bbcebe36b701a6a9543f.jpg': 'RS-12数字万用表正面结构示意图', 'c9b6e9c07a46004ce4b65c5bfcb1e9007526352174e4354f0a60ba812f2e62d2.jpg': 'RS PRO品牌标识', 'de9dde2732fe81a213e8fd32e98b790548145c7c796ec443d5f6f0cb576cd3e1.jpg': '万用表电阻测量接线示意图'}
+2026-06-22 17:33:54 - knowledge.utils.client.storage_clients - INFO - 存储桶已存在:knowledge-base-files
+2026-06-22 17:33:54 - knowledge.utils.client.storage_clients - INFO - MinIO 配置完成
+2026-06-22 17:33:54 - import.md_img_node - INFO - 图片上传成功：01ff135dc95789f7cb428c34df92a77869db4f4e70b83d663d1c485a17e416c1.jpg
+2026-06-22 17:33:54 - import.md_img_node - INFO - 图片上传成功：10d2f007e02047a07d46e75a81db7f96811916c0f5ff662fa23ce215dadcbbe1.jpg
+2026-06-22 17:33:54 - import.md_img_node - INFO - 图片上传成功：115adcddd73aeacbccd21861a542e8c23f78937f8680317548ea8393bcb0801b.jpg
+2026-06-22 17:33:54 - import.md_img_node - INFO - 图片上传成功：347706d8e5045d76f78334438c01c4b148a953dfe5c5f2f33b1fd269c1be2b1e.jpg
+2026-06-22 17:33:54 - import.md_img_node - INFO - 图片上传成功：3e257858115a629b9112ea2e2c75344a2c2d01f2e6e110ab28d41809719fc433.jpg
+2026-06-22 17:33:54 - import.md_img_node - INFO - 图片上传成功：632c904bcd8e56179b983586935012e73ba69ee4aa5182e0afd784c11dd24816.jpg
+2026-06-22 17:33:54 - import.md_img_node - INFO - 图片上传成功：7c6088f1ec1b6fa8cb22a3cb79e54c078a31eedca587efda91bb8e8c14021df5.jpg
+2026-06-22 17:33:54 - import.md_img_node - INFO - 图片上传成功：9cfeb4ba44a7b657a15c5adae9ef70dbe187ae36f6a29b51ff71406e133b2f74.jpg
+2026-06-22 17:33:54 - import.md_img_node - INFO - 图片上传成功：9e644c97f29cff6b9e2c1e64c7c4ccfddbf01e67dbf9ba2441f312db1b509f83.jpg
+2026-06-22 17:33:54 - import.md_img_node - INFO - 图片上传成功：b3c6d4adad3a88b2cffb81c839603e1da5d0c88856602c66e02c91ec28ff2a89.jpg
+2026-06-22 17:33:54 - import.md_img_node - INFO - 图片上传成功：c71754d5d170bdaf9ef786ead1e68e3236f35d0de513bbcebe36b701a6a9543f.jpg
+2026-06-22 17:33:54 - import.md_img_node - INFO - 图片上传成功：c9b6e9c07a46004ce4b65c5bfcb1e9007526352174e4354f0a60ba812f2e62d2.jpg
+2026-06-22 17:33:55 - import.md_img_node - INFO - 图片上传成功：de9dde2732fe81a213e8fd32e98b790548145c7c796ec443d5f6f0cb576cd3e1.jpg
+2026-06-22 17:33:55 - import.md_img_node - INFO - 成功上传13张图片到MinIO
+2026-06-22 17:33:55 - import.md_img_node - INFO - 正在备份md文件：D:\workspace\python\PythonProject\shopkeeper_brain\knowledge\processor\import_process\temp_dir\万用表RS-12的使用\auto\万用表RS-12的使用.md
+2026-06-22 17:33:55 - import.md_img_node - INFO - 备份成功：D:\workspace\python\PythonProject\shopkeeper_brain\knowledge\processor\import_process\temp_dir\万用表RS-12的使用\auto\万用表RS-12的使用_new.md
+2026-06-22 17:33:55 - import.md_img_node - INFO - --- md_img_node 完成 ---
+2026-06-22 17:33:55 - import.document_split_node - INFO - --- document_split_node 开始 ---
+2026-06-22 17:33:55 - import.document_split_node - INFO - [step1] 参数校验以及获取文档内容
+2026-06-22 17:33:55 - import.document_split_node - INFO - [step2] 按照标题开始切分文档
+2026-06-22 17:33:55 - import.document_split_node - INFO - [step3] 切长的
+2026-06-22 17:33:55 - import.document_split_node - INFO - [step3] 切长的
+2026-06-22 17:33:55 - import.document_split_node - INFO - ***** 表格降维处理 *****
+2026-06-22 17:33:55 - import.document_split_node - INFO -
+为了您的安全，请在使用本仪表之前仔细阅读该手册:
+
+使用本表时，请勿将输入的测量值超出其所允许的量程范围。
+
+
+
+- 【功能】：输入量程为最大输入。
+- 【交/直流电压】：输入量程为直流/交流电压600V。
+- 【直流/交流电压】：输入量程为直流/交流电压600V,200Vrms用于200mV量程。
+- 【mA直流】：输入量程为200mA250V快速熔断保险丝。
+- 【A DC】：输入量程为10A250V快速熔断保险丝(最多每15分钟，需时30秒)。
+- 【电阻,短路测试】：输入量程为250Vrms,最多15秒。
+
+
+
+2. 在测量高压电路时，请严格注意个人及设备的安全防护措施。
+
+3. 若负极端口（COM）电压超出500V以上接地电压，请勿进行电压测试。
+
+4. 若功能开关置于电流，电阻或二极管位置时，请勿将表笔与电路相连接，否则会损坏仪表。
+
+5. 进行电阻或二极管测试时，应把电容放电并断开电源。
+
+6. 打开后盖，更换保险丝或电池之前，请关闭电源并取下表笔。
+
+7. 请勿使用仪表，直到电池盖和保险丝盖装好，螺丝拧紧。
+
+2026-06-22 17:33:55 - import.document_split_node - INFO - [step3] 切长的
+2026-06-22 17:33:55 - import.document_split_node - INFO - [step3] 切长的
+2026-06-22 17:33:55 - import.document_split_node - INFO - [step3] 切长的
+2026-06-22 17:33:55 - import.document_split_node - INFO - [step3] 切长的
+2026-06-22 17:33:55 - import.document_split_node - INFO - ***** 表格降维处理 *****
+2026-06-22 17:33:55 - import.document_split_node - INFO -
+
+
+- 【直流电压】(对应功能)：量程为200mV，分辨率为0.1mV，精确度为± (0.5% reading + 2 digits)。
+- 【直流电压】(对应功能)：量程为2000mV，分辨率为1mV，精确度为± (0.5% reading + 2 digits)。
+- 【直流电压】(对应功能)：量程为20V，分辨率为0.01V，精确度为± (0.5% reading + 2 digits)。
+- 【直流电压】(对应功能)：量程为200V，分辨率为0.1V，精确度为± (0.8% reading + 2 digits)。
+- 【直流电压】(对应功能)：量程为600V，分辨率为1V，精确度为± (0.8% reading + 2 digits)。
+- 【交流电压】(对应功能)：量程为200V，分辨率为0.1V，精确度为±(1.2% reading + 10 digits50/60Hz)。
+- 【交流电压】(对应功能)：量程为600V，分辨率为1V，精确度为±(1.2% reading + 10 digits50/60Hz)。
+- 【直流电流】(对应功能)：量程为2000uA，分辨率为1uA，精确度为±(1.0% reading +2 digits)。
+- 【直流电流】(对应功能)：量程为20mA，分辨率为10uA，精确度为±(1.0% reading +2 digits)。
+- 【直流电流】(对应功能)：量程为200mA，分辨率为100uA，精确度为±(1.2% reading +2digits)。
+- 【直流电流】(对应功能)：量程为10A，分辨率为10mA，精确度为± (2.0% reading + 2 digits)。
+- 【电阻】(对应功能)：量程为200Ω，分辨率为0.1Ω，精确度为±(0.8% reading + 2 digits)。
+- 【电阻】(对应功能)：量程为2000Ω，分辨率为1Ω，精确度为±(0.8% reading + 2 digits)。
+- 【电阻】(对应功能)：量程为20kΩ，分辨率为0.01kΩ，精确度为±(0.8% reading + 2 digits)。
+- 【电阻】(对应功能)：量程为200kΩ，分辨率为0.1kΩ，精确度为±(0.8% reading + 2 digits)。
+- 【电阻】(对应功能)：量程为2000kΩ，分辨率为1kΩ，精确度为± (1.0% reading +2 digits)。
+- 【电池】(对应功能)：量程为9V，分辨率为10mV，精确度为± (1.0% reading + 2 digits)。
+- 【电池】(对应功能)：量程为1.5V，分辨率为1mV，精确度为± (1.0% reading + 2 digits)。
+
+
+
+注意: 精确度规格由两种因素组成。
+● (% reading) –测量电路的精确度。
+● (+ digits) –数位转换器条码的精确度。
+注意: 精确度在65°F 至 83°F (18°C 至 28°C)，湿度低于75%RH时得出。
+
+2026-06-22 17:33:55 - import.document_split_node - INFO - [step3] 切长的
+2026-06-22 17:33:55 - import.document_split_node - INFO - [step3] 切长的
+2026-06-22 17:33:55 - import.document_split_node - INFO - [step3] 切长的
+2026-06-22 17:33:55 - import.document_split_node - INFO - [step3] 切长的
+2026-06-22 17:33:55 - import.document_split_node - INFO - [step3] 切长的
+2026-06-22 17:33:55 - import.document_split_node - INFO - [step3] 切长的
+2026-06-22 17:33:55 - import.document_split_node - INFO - [step3] 切长的
+2026-06-22 17:33:55 - import.document_split_node - INFO - [step3] 切长的
+2026-06-22 17:33:55 - import.document_split_node - INFO - [step3] 切长的
+2026-06-22 17:33:55 - import.document_split_node - INFO - [step3] 切长的
+2026-06-22 17:33:55 - import.document_split_node - INFO - [step3] 切长的
+2026-06-22 17:33:55 - import.document_split_node - INFO - [step3] 切长的
+2026-06-22 17:33:55 - import.document_split_node - INFO - [step3] 切长的
+2026-06-22 17:33:55 - import.document_split_node - INFO - ***** 表格降维处理 *****
+2026-06-22 17:33:55 - import.document_split_node - INFO -
+1. 将黑色表笔插入负极COM端口，红色表笔插入正极V 端口。
+
+2. 使用功能选择键，选择1.5V 或 9V 电池档位。
+
+3. 将红色表笔接触电池正极，将黑色表笔接触电池负极。
+
+4. 在显示屏上读取数值。
+
+
+
+- 【9V电池：】：良好为>8.2V，较弱为7.2至8.2V，坏的为<7.2V。
+- 【1.5V电池：】：良好为>1.35V，较弱为1.22至1.35V，坏的为<1.22V。
+
+
+
+2026-06-22 17:33:55 - import.document_split_node - INFO - [step3] 切长的
+2026-06-22 17:33:55 - import.document_split_node - INFO - [step3] 切长的
+2026-06-22 17:33:55 - import.document_split_node - INFO - [step4] 合并短的
+2026-06-22 17:33:55 - import.document_split_node - INFO - [step5] 组合标题和内容
+2026-06-22 17:33:55 - import.document_split_node - INFO - [step6] 组合标题和内容
+2026-06-22 17:33:55 - import.document_split_node - INFO - --- document_split_node 完成 ---
+2026-06-22 17:33:55 - import.item_name_recognition_node - INFO - --- item_name_recognition_node 开始 ---
+2026-06-22 17:33:55 - knowledge.utils.client.base - INFO - ChatOpenAI LLM 客户端初始化成功
+2026-06-22 17:33:55 - import.item_name_recognition_node - ERROR - LLM商品名识别异常降级使用标题：万用表RS-12的使用,异常:'ChatOpenAI' object is not callable
+2026-06-22 17:34:00 - FlagEmbedding.finetune.embedder.encoder_only.m3.runner - INFO - loading existing colbert_linear and sparse_linear---------
+2026-06-22 17:34:00 - knowledge.utils.client.base - INFO - bge_m3_ef客户端初始化成功
+You're using a XLMRobertaTokenizerFast tokenizer. Please note that with a fast tokenizer, using the `__call__` method is faster than using a method to encode the text followed by a call to the `pad` method to get a padded encoding.
+2026-06-22 17:34:05 - import.item_name_recognition_node - INFO - 向量数据保存结果：{'insert_count': 1, 'ids': ['467121384825486371']}
+2026-06-22 17:34:05 - import.item_name_recognition_node - INFO - --- item_name_recognition_node 完成 ---
+2026-06-22 17:34:05 - import.bge_embedding_chunks_node - INFO - --- bge_embedding_chunks_node 开始 ---
+2026-06-22 17:34:05 - import.bge_embedding_chunks_node - INFO - [step1] 数据校验
+2026-06-22 17:34:05 - import.bge_embedding_chunks_node - INFO - chunks数量：22
+2026-06-22 17:34:06 - import.bge_embedding_chunks_node - INFO - 开始批量处理 chunk  嵌入；批次646-653/22
+2026-06-22 17:34:06 - import.bge_embedding_chunks_node - INFO - 开始批量处理 chunk  嵌入；批次415-422/22
+2026-06-22 17:34:06 - import.bge_embedding_chunks_node - INFO - 开始批量处理 chunk  嵌入；批次292-297/22
+2026-06-22 17:34:06 - import.bge_embedding_chunks_node - INFO - --- bge_embedding_chunks_node 完成 ---
+2026-06-22 17:34:07 - import.import_milvus_node - INFO - --- import_milvus_node 开始 ---
+2026-06-22 17:34:07 - import.import_milvus_node - INFO - [step1] 参数校验
+2026-06-22 17:34:07 - import.import_milvus_node - INFO - 导入Milvus向量数据库的有效块：22,且chunk的向量维度:1024
+2026-06-22 17:34:07 - import.import_milvus_node - INFO - [step2] 确保集合【kb_chunks_v1】存在
+2026-06-22 17:34:07 - import.import_milvus_node - INFO - Milvus集合【kb_chunks_v1】已被删除
+2026-06-22 17:34:07 - knowledge.processor.import_process.nodes.import_milvus - INFO - 开始构建约束(schema)...
+2026-06-22 17:34:07 - knowledge.processor.import_process.nodes.import_milvus - INFO - 构建约束(schema)完成
+2026-06-22 17:34:07 - knowledge.processor.import_process.nodes.import_milvus - INFO - 开始构建集合(kb_chunks_v1)索引
+2026-06-22 17:34:07 - knowledge.processor.import_process.nodes.import_milvus - INFO - 构建集合kb_chunks_v1索引完成...
+2026-06-22 17:34:09 - knowledge.processor.import_process.nodes.import_milvus - INFO - 开始插入22 块到Milvus
+2026-06-22 17:34:09 - knowledge.processor.import_process.nodes.import_milvus - INFO - 完成插入22条记录,并且回填chunk_id到chunk中
+2026-06-22 17:34:09 - import.import_milvus_node - INFO - --- import_milvus_node 完成 ---
+{
+    "is_pdf_read_enabled": true,
+    "import_file_path": "D:\\workspace\\python\\PythonProject\\shopkeeper_brain\\knowledge\\processor\\import_process\\temp_dir\\万用表RS-12的使用.pdf",
+    "file_dir": "D:\\workspace\\python\\PythonProject\\shopkeeper_brain\\knowledge\\processor\\import_process\\temp_dir",
+    "pdf_path": "D:\\workspace\\python\\PythonProject\\shopkeeper_brain\\knowledge\\processor\\import_process\\temp_dir\\万用表RS-12的使用.pdf",
+    "md_path": "D:\\workspace\\python\\PythonProject\\shopkeeper_brain\\knowledge\\processor\\import_process\\temp_dir\\万用表RS-12的使用\\auto\\万用表RS-12的使用.md",
+    "file_title": "万用表RS-12的使用",
+    "item_name": "万用表RS-12的使用",
+    "md_content": "![RS PRO品牌标识](http://192.168.6.150:9000/knowledge-base-files/万用表RS-12的使用/c9b6e9c07a46004ce4b65c5bfcb1e9007526352174e4354f0a60ba812f2e62d2.jpg)\n\n使用说明书\n\nRS-12\n\n编号: 123-1939\n\n数字万用表\n\n![中文操作界面标识](http://192.168.6.150:9000/knowledge-base-files/万用表RS-12的使用/115adcddd73aeacbccd21861a542e8c23f78937f8680317548ea8393bcb0801b.jpg)\n\ncE\n\n![RS-12数字万用表正面结构示意图](http://192.168.6.150:9000/knowledge-base-files/万用表RS-12的使用/c71754d5d170bdaf9ef786ead1e68e3236f35d0de513bbcebe36b701a6a9543f.jpg)\n\n## 安全手册\n\n为了您的安全，请在使用本仪表之前仔细阅读该手册:\n\n使用本表时，请勿将输入的测量值超出其所允许的量程范围。\n\n<table><tr><td rowspan=1 colspan=1></td><td rowspan=1 colspan=1>输入量程</td></tr><tr><td rowspan=1 colspan=1>功能</td><td rowspan=1 colspan=1>最大输入</td></tr><tr><td rowspan=1 colspan=1>交/直流电压</td><td rowspan=1 colspan=1>直流/交流电压600V</td></tr><tr><td rowspan=1 colspan=1>直流/交流电压</td><td rowspan=1 colspan=1>直流/交流电压600V,200Vrms用于200mV量程</td></tr><tr><td rowspan=1 colspan=1>mA直流</td><td rowspan=1 colspan=1>200mA250V快速熔断保险丝</td></tr><tr><td rowspan=1 colspan=1>A DC</td><td rowspan=1 colspan=1>10A250V快速熔断保险丝(最多每15分钟，需时30秒)</td></tr><tr><td rowspan=1 colspan=1>电阻,短路测试</td><td rowspan=1 colspan=1>250Vrms,最多15秒</td></tr></table>\n\n2. 在测量高压电路时，请严格注意个人及设备的安全防护措施。\n\n3. 若负极端口（COM）电压超出500V以上接地电压，请勿进行电压测试。\n\n4. 若功能开关置于电流，电阻或二极管位置时，请勿将表笔与电路相连接，否则会损坏仪表。\n\n5. 进行电阻或二极管测试时，应把电容放电并断开电源。\n\n6. 打开后盖，更换保险丝或电池之前，请关闭电源并取下表笔。\n\n7. 请勿使用仪表，直到电池盖和保险丝盖装好，螺丝拧紧。\n\n## 安全标识\n\n![注意安全警示标志](http://192.168.6.150:9000/knowledge-base-files/万用表RS-12的使用/9cfeb4ba44a7b657a15c5adae9ef70dbe187ae36f6a29b51ff71406e133b2f74.jpg)\n\n表明此操作须参照说明书进行。\n\nWARNING 表明此处可能出现危险电压，请避开以免导致死亡或严重伤害。\n\nCAUTION 表明此处可能出现危险电压，请避开以免导致仪表的损坏。\n\n![最大值（MAX）安全标识](http://192.168.6.150:9000/knowledge-base-files/万用表RS-12的使用/347706d8e5045d76f78334438c01c4b148a953dfe5c5f2f33b1fd269c1be2b1e.jpg)\n\n请勿连接到500VAC或VDC的电路上。\n\n![高压电击危险警示符号](http://192.168.6.150:9000/knowledge-base-files/万用表RS-12的使用/9e644c97f29cff6b9e2c1e64c7c4ccfddbf01e67dbf9ba2441f312db1b509f83.jpg)\n\n表明此端口可能出现危险电压。\n\n![安全标识示意图（含警告与注意符号说明）](http://192.168.6.150:9000/knowledge-base-files/万用表RS-12的使用/b3c6d4adad3a88b2cffb81c839603e1da5d0c88856602c66e02c91ec28ff2a89.jpg)\n\n双绝缘保护。\n\n## 控制与端口\n\n1.LCD液晶显示\n\n2.功能选择转盘\n\n3.10A端口\n\n4.COM端口\n\n5.正极端口\n\n6.数据保持按键\n\n7.背光按键\n\n![万用表RS-12各部件标识示意图](http://192.168.6.150:9000/knowledge-base-files/万用表RS-12的使用/7c6088f1ec1b6fa8cb22a3cb79e54c078a31eedca587efda91bb8e8c14021df5.jpg)\n\n## 功能符号指示\n\n•))) 蜂鸣指示\n\n![蜂鸣器功能符号指示](http://192.168.6.150:9000/knowledge-base-files/万用表RS-12的使用/10d2f007e02047a07d46e75a81db7f96811916c0f5ff662fa23ce215dadcbbe1.jpg)\n\n二极管测试指示\n\nµ micro (电流范围)\n\nm milli ( 电压/电流范围)\n\nk kilo (电阻范围)\n\nVDC 直流电压\n\nVAC 交流电流\n\nADC 直流电流\n\nBAT 电池电量不足指示\n\n## 规格\n\n<table><tr><td rowspan=1 colspan=1>功能</td><td rowspan=1 colspan=1>量程</td><td rowspan=1 colspan=1>分辨率</td><td rowspan=1 colspan=1>精确度</td></tr><tr><td rowspan=5 colspan=1>直流电压</td><td rowspan=1 colspan=1>200mV</td><td rowspan=1 colspan=1>0.1mV</td><td rowspan=3 colspan=1>± (0.5% reading + 2 digits)</td></tr><tr><td rowspan=1 colspan=1>2000mV</td><td rowspan=1 colspan=1>1mV</td></tr><tr><td rowspan=1 colspan=1>20V</td><td rowspan=1 colspan=1>0.01V</td></tr><tr><td rowspan=1 colspan=1>200V</td><td rowspan=1 colspan=1>0.1V</td><td rowspan=2 colspan=1>± (0.8% reading + 2 digits)</td></tr><tr><td rowspan=1 colspan=1>600V</td><td rowspan=1 colspan=1>1V</td></tr><tr><td rowspan=2 colspan=1>交流电压</td><td rowspan=1 colspan=1>200V</td><td rowspan=1 colspan=1>0.1V</td><td rowspan=2 colspan=1>±(1.2% reading + 10 digits50/60Hz)</td></tr><tr><td rowspan=1 colspan=1>600V</td><td rowspan=1 colspan=1>1V</td></tr><tr><td rowspan=4 colspan=1>直流电流</td><td rowspan=1 colspan=1>2000uA</td><td rowspan=1 colspan=1>1uA</td><td rowspan=2 colspan=1>±(1.0% reading +2 digits)</td></tr><tr><td rowspan=1 colspan=1>20mA</td><td rowspan=1 colspan=1>10uA</td></tr><tr><td rowspan=1 colspan=1>200mA</td><td rowspan=1 colspan=1>100uA</td><td rowspan=1 colspan=1>±(1.2% reading +2digits)</td></tr><tr><td rowspan=1 colspan=1>10A</td><td rowspan=1 colspan=1>10mA</td><td rowspan=1 colspan=1>± (2.0% reading + 2 digits)</td></tr><tr><td rowspan=5 colspan=1>电阻</td><td rowspan=1 colspan=1>200Ω</td><td rowspan=1 colspan=1>0.1Ω</td><td rowspan=4 colspan=1>±(0.8% reading + 2 digits)</td></tr><tr><td rowspan=1 colspan=1>2000Ω</td><td rowspan=1 colspan=1>1Ω</td></tr><tr><td rowspan=1 colspan=1>20kΩ</td><td rowspan=1 colspan=1>0.01kΩ</td></tr><tr><td rowspan=1 colspan=1>200kΩ</td><td rowspan=1 colspan=1>0.1kΩ</td></tr><tr><td rowspan=1 colspan=1>2000kΩ</td><td rowspan=1 colspan=1>1kΩ</td><td rowspan=1 colspan=1>± (1.0% reading +2 digits)</td></tr><tr><td rowspan=2 colspan=1>电池</td><td rowspan=1 colspan=1>9V</td><td rowspan=1 colspan=1>10mV</td><td rowspan=2 colspan=1>± (1.0% reading + 2 digits)</td></tr><tr><td rowspan=1 colspan=1>1.5V</td><td rowspan=1 colspan=1>1mV</td></tr></table>\n\n注意: 精确度规格由两种因素组成。  \n● (% reading) –测量电路的精确度。  \n● (+ digits) –数位转换器条码的精确度。  \n注意: 精确度在65°F 至 83°F (18°C 至 28°C)，湿度低于75%RH时得出。\n\n## 技术指标说明\n\n二极管测试 测试电流最大值1mA, 开路电压 2.8V DC典型值\n\n短路蜂鸣测试 若电阻小于30时产生蜂鸣\n\n电池测试电流 9V (6mA)；1.5V (100mA)\n\n输入阻抗 >1MΩ\n\n交流电压频宽 45Hz～450Hz\n\nDCA电压跌路测试 200mV\n\n显示 3 ½ 数位，2000位液晶显示，1.1”数位\n\n超量程提示 以“1”表示\n\n极性 自动(正极无显示);负极显示(-)\n\n测量率 正常情况下每秒2次\n\n低电池提示 电池电压不足时，显示BAT符号\n\n电池 一粒9V (NEDA 1604) 电池\n\n保险丝 mA, µA 量程;0.2A/250V 快速熔断保险丝，A 档量程10A/250V快速熔断保险丝\n\n操作环境 32°F～122°F (0°C～50°C)\n\n储存温度 -4°F～140°F (-20°C～60°C)\n\n相对湿度 <70% 操作, <80% 储存\n\n室内使用,最高海拔 7000英尺(2000米)\n\n重量 255g\n\n尺寸 150mm x 70mm x 48mm\n\n安全认证 室内使用，符合过电压类别II\n\n污染级别 2\n\n## 电池安装\n\n警告: 为防触电, 打开电池后盖前后，请勿操作仪表并把表笔与电源断开。\n\n1. 把表笔与仪表断开。\n\n2. 用螺丝刀拧开电池后盖上的螺母。\n\n3. 正确安装电池，正负极应一致。\n\n4. 盖上电池后盖并拧紧螺丝钉。\n\n警告: 为防触电,在电池后盖安装和固定之前，请勿操作仪表。\n\n注意: 若仪表出现工作不正常，请检测保险丝和电池是否完好以及是否放在正确的位置。\n\n## 操作指导\n\n## 数值保持按键HOLD\n\n保持键允许仪表固定测量值以供参考：\n\n1. 按下“HOLD”键保持读数， 同时出现“HOLD”字符\n\n2. 再次按下“DATA HOLD”键 切换至正常操作\n\n## 背光灯键（BACKLIGHT）\n\n1. 按下背光灯键开启背光灯。\n\n2. 再次按背光灯键关闭背光灯。\n\n警告：小心触电，高压电流十分危险，应小心操作。\n\n1. 为了节省电池损耗，使用后请将旋钮调至“OFF”档。\n\n2. 若测量过程中显示屏出现“OL”，表明测量值超出所选档位，应改选更高档。\n\n注意:在某些低交直流电压档位内，若表笔与被测物断开，显示屏将出现任意不稳定数值。该现象由高输入灵敏度所致。若接通电路，可读到稳定准确的数值。\n\n## 测量非接触交流电压\n\n警告: 为了防止电击，请在使用前，确保正确使用此非接触交流电压测电笔。\n\n1. 让其探头靠近或插入火线的输出插座孔时。\n\n2. 如果火线带有220V交流电输出，指示灯就会被点亮。\n\n注意: 如果是零线和火线缠绕在一起时，此时测试要将两线分开，来进行火线与零线的区分。\n\n注意: 此非接触交流电压测电笔设计为高度灵敏探测.当遇到静电或其它能带电体时，可能指示灯也会亮起或瞬间闪烁，这属于正常现象。\n\n## 直流电压测量\n\n注意：正打开或关闭电源时不要进行此项测量，瞬间的强大电压将损坏仪表。\n\n1. 将功能转盘置于V DC的位置。\n\n2. 将黑色表笔插入负极COM端口，红色表笔插入正极V端口。\n\n3. 将表笔尖端接触被测物,确保极性正确(红色连正极,黑色连负极)。\n\n4. 显示屏上读取电压值。显示屏显示了精确的小数点，数值。若极性颠倒，数值前将显示负号。\n\n## 交流电压测量\n\n警告：谨防触电。\n\n若表笔长度不够不能接触到某些240V用具插座的带电部位，则可能出现插座有电而读到的数值却为0的情况。因此若无电压显示，应检查表笔是否接触到了插座内的金属接口。\n\n注意：正打开或关闭电源时不要进行此项测量，瞬间的强大电压将损坏仪表。\n\n![交流电压测量时表笔正确接入插座金属接口的示意图](http://192.168.6.150:9000/knowledge-base-files/万用表RS-12的使用/3e257858115a629b9112ea2e2c75344a2c2d01f2e6e110ab28d41809719fc433.jpg)\n\n1. 将功能转盘置于V AC的位置。\n\n2. 将黑色表笔插入负极COM端口，红色表笔插入正极V端口。\n\n3. 将表笔尖端接触被测物。\n\n4. 显示屏上读取电压值。显示屏显示了精确的小数点，数值和(AC,V等)符号。\n\n在显示屏上读取电压数据。不断重调功能转盘至低交流电压档位获得高分辨率读数。读数由精确的小数点和数值表示。\n\n## 直流电流测量\n\n注意：在10A情况下测量时间不能超过30秒，否则将可能损坏仪表或表笔。\n\n![直流电流测量接线示意图（10A档位限时不超过30秒）](http://192.168.6.150:9000/knowledge-base-files/万用表RS-12的使用/632c904bcd8e56179b983586935012e73ba69ee4aa5182e0afd784c11dd24816.jpg)\n\n1. 将黑色表笔插入负极COM端口。\n\n2. 测量直流200mA 以下的电流,将功能转盘置于最高DC mA档位，并将红色表笔插入mA端口。\n\n3. 测量直流10A时,将功能转盘置于10A档位，并将红色表笔(10A)端口。\n\n4. 断开被测电路的电源。在你想测量电流的位置打开电路绝缘层。\n\n5. 将黑色表笔接触被测电路的负极，红色表笔接触被测电路正极。\n\n6. 接通电源。\n\n7. 在显示屏上读取读数。进行mA DC测量时,不断重调功能转盘至低mA DC档位获得高分辨率读数.读数由精确的小数点和数值表示。\n\n![万用表RS-12测量直流电流接线示意图](http://192.168.6.150:9000/knowledge-base-files/万用表RS-12的使用/01ff135dc95789f7cb428c34df92a77869db4f4e70b83d663d1c485a17e416c1.jpg)\n\n## 电阻测量\n\n警告: 为防触电,测量前应断开电源，把所有电容放电，取出电池和拔掉电线。\n\n1. 将功能转盘置于最高电阻Ω位置.\n\n2. 将黑色表笔插入负极COM端口，红色表笔插入正极Ω端口\n\n3. 把表笔接触被测电路或元件。测试时最好断开电路的一端，以使剩余的电路不会干扰被测电阻数值。\n\n4. 读取显示屏上读数，然后将功能转盘调至最低电阻Ω档位，通常大于实际电阻或预测电阻.读数由精确的小数点和数值表示。\n\n![万用表电阻测量接线示意图](http://192.168.6.150:9000/knowledge-base-files/万用表RS-12的使用/de9dde2732fe81a213e8fd32e98b790548145c7c796ec443d5f6f0cb576cd3e1.jpg)\n\n## 短路蜂鸣测试\n\n警告：请不要在接通电源的情况下进行在线短路蜂鸣测试以免触电。\n\n1. 将功能键转盘置于 位置。\n\n2. 将黑色表笔插入负极COM端口，红色表笔插入正极Ω端口。\n\n3. 把表笔与被测物体相接触。\n\n4. 当电阻小于30时Ω，仪表会发出蜂鸣.如果是开路，显示屏将显示“1”字符。\n\n## 二极管测试\n\n1. 将黑色表笔插入负极COM 端口，红色表笔插入正极V端口。\n\n2. 将功能转盘置于 位置。\n\n3. 把表笔与二极管相接触，正向电压将显示400 至 700mV.反向电压显示“ 1”符号.短路时将显示接近 0V，开路时会在两种极性上显示“1”符号。\n\n## 电池测试\n\n1. 将黑色表笔插入负极COM端口，红色表笔插入正极V 端口。\n\n2. 使用功能选择键，选择1.5V 或 9V 电池档位。\n\n3. 将红色表笔接触电池正极，将黑色表笔接触电池负极。\n\n4. 在显示屏上读取数值。\n\n<table><tr><td rowspan=1 colspan=1></td><td rowspan=1 colspan=1>良好</td><td rowspan=1 colspan=1>较弱</td><td rowspan=1 colspan=1>坏的</td></tr><tr><td rowspan=1 colspan=1>9V电池：</td><td rowspan=1 colspan=1>&gt;8.2V</td><td rowspan=1 colspan=1>7.2至8.2V</td><td rowspan=1 colspan=1>&lt;7.2V</td></tr><tr><td rowspan=1 colspan=1>1.5V电池：</td><td rowspan=1 colspan=1>&gt;1.35V</td><td rowspan=1 colspan=1>1.22至1.35V</td><td rowspan=1 colspan=1>&lt;1.22V</td></tr></table>\n\n## 更换电池\n\n警告：为防触电，打开电池后盖前后，请勿操作仪表并把表笔与电源断开。\n\n1. 当电池电压不足时，显示屏上会出现“BAT”符号，此时应更换电池。\n\n2. 按下面的步骤安装电池。\n\n3. 妥善处理废电池。\n\n警告: 为防触电,在电池后盖安装和固定之前，请勿操作仪表。\n\n## 更换保险丝\n\n警告:为防触电，在打开保险丝门之前，请把表笔和电源断开。\n\n1. 把表笔与仪表及其它被测物断开。\n\n2. 用螺丝刀拧开保险丝门上的螺母。\n\n3. 轻轻取出废旧的保险丝。\n\n4. 装入新的保险丝。\n\n5. 使用正确型号与数值的保险丝(0.2A/250V) 快速熔断保险丝用于200mA的量程，10A/250V 快速熔断保险丝用于10A的量程。\n\n6. 盖回后盖，拧紧螺钉。\n\n警告: 为防触电，在保险盖盖紧前请勿操作仪表。",
+    "chunks": [
+        {
+            "title": "万用表RS-12的使用",
+            "file_title": "万用表RS-12的使用",
+            "parent_title": "万用表RS-12的使用",
+            "content": "万用表RS-12的使用\n\n![RS PRO品牌标识](http://192.168.6.150:9000/knowledge-base-files/万用表RS-12的使用/c9b6e9c07a46004ce4b65c5bfcb1e9007526352174e4354f0a60ba812f2e62d2.jpg)\n\n使用说明书\n\nRS-12\n\n编号: 123-1939\n\n数字万用表\n\n![中文操作界面标识](http://192.168.6.150:9000/knowledge-base-files/万用表RS-12的使用/115adcddd73aeacbccd21861a542e8c23f78937f8680317548ea8393bcb0801b.jpg)\n\ncE\n\n![RS-12数字万用表正面结构示意图](http://192.168.6.150:9000/knowledge-base-files/万用表RS-12的使用/c71754d5d170bdaf9ef786ead1e68e3236f35d0de513bbcebe36b701a6a9543f.jpg)\n",
+            "item_name": "万用表RS-12的使用",
+            "dense_vector": [
+                -0.043121337890625,
+                0.00913238525390625,
+
+--------------------------------------------------
+                                 +-----------+
+                                 | __start__ |
+                                 +-----------+
+                                       *
+                                       *
+                                       *
+                                +------------+
+                                | entry_node |.
+                           .....+------------+ .....
+                      .....            .            .....
+                 .....                .                  ....
+              ...                     .                      .....
++----------------+                   ..                           ...
+| pdf_to_md_node |                 ..                               .
++----------------+               ..                                 .
+               ***            ...                                   .
+                  **        ..                                      .
+                    **    ..                                        .
+                +-------------+                                     .
+                | md_img_node |                                     .
+                +-------------+                                     .
+                        *                                           .
+                        *                                           .
+                        *                                           .
+            +---------------------+                                 .
+            | document_split_node |                                 .
+            +---------------------+                                 .
+                        *                                           .
+                        *                                           .
+                        *                                           .
+            +--------------------+                                  .
+            | item_name_rec_node |                                  .
+            +--------------------+                                  .
+                        *                                           .
+                        *                                           .
+                        *                                           .
+            +--------------------+                                  .
+            | bge_embedding_node |                                  .
+            +--------------------+                                  .
+                        *                                           .
+                        *                                           .
+                        *                                           .
+            +--------------------+                                ...
+            | import_milvus_node |                           .....
+            +--------------------+                       ....
+                               **                   .....
+                                 ***           .....
+                                    **      ...
+                                  +---------+
+                                  | __end__ |
+                                  +---------+
+
+
+
+
+
+
+
+
+
+
+
+
+
+***************************** 完整流程测试  6分钟 跑完流程  测试日志请君观看 end ********************************************
+
+自我总结：
+
+重要概念及语法：
+    稠密向量、稀疏向量、标量字段、向量字段、CSR(indptr、indices、data)
+    索引：HNSW、IVF_FLAT
+    检索方法：
+        精确匹配：
+        相似度匹配：余弦相似度Cosine、内积IP、欧几里得距离L2
+    语法：
+        常用几种集合类型特点：List,Set,Tuple,Dict,str,int,float,泛型,retrun,break,continue
+        @dataclass...
+        异常处理(降级策略-整体降级-单次降级)
+
+    特色语法API：拉链、deque(排队思想)、列表推导式、封装与对象解析、深拷贝、浅拷贝
+    算法：装箱策略、贪吃累加算法、批量处理算法、时间滑动窗口(限流)
+    方案：对于表格切割方案、文档切片大小值
+    设计模式：双层检查锁、工厂模式、单例模式、模板设计模式、门面模式+建造者模式
+    流程处理：Langgraph、state
+面试题：
+    背各个节点业务处理流程
+
+代码规范：
+    命名规范、格式规范、日志规范、结构规范
+    debug
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

@@ -1,0 +1,52 @@
+[
+  {
+    "instruction": "如何验证文件上传接口功能是否正常？",
+    "input": "",
+    "output": "检查 knowledge/api/import_router.py 的实现和对应运行结果：上传文件后创建后台导入任务，并通过 status/{task_id} 查询状态。"
+  },
+  {
+    "instruction": "如何验证查询接口功能是否正常？",
+    "input": "",
+    "output": "检查 knowledge/api/query_router.py 的实现和对应运行结果：查询接口接收 query、session_id 和 is_stream，并返回答案或流式任务标识。"
+  },
+  {
+    "instruction": "如何验证导入流程入口功能是否正常？",
+    "input": "",
+    "output": "检查 knowledge/processor/import_process/main_graph.py 的实现和对应运行结果：导入流程依次完成文件检查、格式转换、图片处理、文档切分、实体识别、向量生成和 Milvus 写入。"
+  },
+  {
+    "instruction": "如何验证PDF 转 Markdown功能是否正常？",
+    "input": "",
+    "output": "检查 knowledge/processor/import_process/nodes/pdf_to_md.py 的实现和对应运行结果：PDF 文档会先转换为 Markdown，后续节点以 Markdown 内容继续处理。"
+  },
+  {
+    "instruction": "如何验证文档切分功能是否正常？",
+    "input": "",
+    "output": "检查 knowledge/processor/import_process/nodes/ducment_split.py 的实现和对应运行结果：文档切分节点将 Markdown 按标题和内容拆分为可检索的知识片段。"
+  },
+  {
+    "instruction": "如何验证实体名称识别功能是否正常？",
+    "input": "",
+    "output": "检查 knowledge/processor/import_process/nodes/item_name_recognition.py 的实现和对应运行结果：实体识别用于从文档片段提取产品或设备名称，便于后续精确检索。"
+  },
+  {
+    "instruction": "如何验证向量生成功能是否正常？",
+    "input": "",
+    "output": "检查 knowledge/processor/import_process/nodes/bge_embedding.py 的实现和对应运行结果：向量生成节点把知识片段编码为向量，用于相似度检索。"
+  },
+  {
+    "instruction": "如何验证Milvus 导入功能是否正常？",
+    "input": "",
+    "output": "检查 knowledge/processor/import_process/nodes/import_milvus.py 的实现和对应运行结果：向量和片段元数据会写入 Milvus 集合，供查询流程召回。"
+  },
+  {
+    "instruction": "如何验证产品确认功能是否正常？",
+    "input": "",
+    "output": "检查 knowledge/processor/query_process/nodes/item_name_confirm.py 的实现和对应运行结果：查询时先确认产品名称，并将用户问题改写为包含产品名的独立问题。"
+  },
+  {
+    "instruction": "如何验证向量检索功能是否正常？",
+    "input": "",
+    "output": "检查 knowledge/processor/query_process/nodes/vector_search.py 的实现和对应运行结果：向量检索根据问题 embedding 从知识片段集合召回相关内容。"
+  }
+]

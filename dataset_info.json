@@ -1,0 +1,20 @@
+{
+  "data_train.json": {
+    "file_name": "data_train.json",
+    "formatting": "alpaca",
+    "columns": {
+      "prompt": "instruction",
+      "query": "input",
+      "response": "output"
+    }
+  },
+  "shopkeeper_brain_test": {
+    "file_name": "data_test.json",
+    "formatting": "alpaca",
+    "columns": {
+      "prompt": "instruction",
+      "query": "input",
+      "response": "output"
+    }
+  }
+}

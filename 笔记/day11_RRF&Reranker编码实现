@@ -1,0 +1,490 @@
+====day11=========================================================
+
+今日任务：
+    1.RRF 倒数（降序）融合排序 （希望每一路都能够被查询到，得分自然高）   weight / (k + index)
+    2.Reranker 重排序  精排      交叉编码器，将多路文档重新打分。效率慢，适用文档少         [CLS]query str[SEP]doc content[SEP]    根据问题和文档切片内容的关联性打分。
+
+
+01-掌柜智库_RRF节点_RRF融合的原因以及k的作用
+
+    RRF 算法原理
+
+02-掌柜智库_RRF节点_构建开发步骤_设置各路权重
+
+    def _normalize_input(self, rrf_input: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """
+        统一处理各路检索到的结果
+
+        Args:
+            rrf_input: 各路不同数据结构的检索结果
+
+        Returns:
+            统一处理后的标准数据结构的检索结果
+        """
+        diff_path_result = []
+
+        # 1. 遍历各路搜索结果
+        if not rrf_input:
+            return []
+
+        # 2. 遍历该路的所有结果
+        for doc in rrf_input:
+            # 2.1 判断是否有效
+            if not isinstance(doc, dict):
+                continue
+
+            # 2.2 获取 entity
+            entity = doc.get('entity')
+            if not entity:
+                continue
+
+            diff_path_result.append(entity)
+
+        return diff_path_result
+
+    def process(self, state: QueryGraphState) -> QueryGraphState:
+        """执行 RRF 融合
+        Args:
+            state: 需包含 embedding_chunks 和 hyde_embedding_chunks
+        Returns:
+            更新后的 state，包含 rrf_chunks
+        """
+
+        # 1. 各路搜索的结果
+        # 1.1 获取向量检索路的结果
+        vector_search_chunks = state.get('embedding_chunks') or []
+        # 1.2 获取 hyde 向量检索路的结果
+        hyde_search_chunks = state.get('hyde_embedding_chunks') or []
+
+        # 2. 为不同路的搜索结果设置不同的权重
+        search_source = {
+            "vector_search_result": (self._normalize_input(vector_search_chunks), 1.0),
+            "hyde_search_result": (self._normalize_input(hyde_search_chunks), 1.0),
+        }
+
+        # 3. 构建 rrf_inputs
+        rrf_inputs = list(search_source.values())
+
+        # 4. 利用 RRF 的计算公式去获取到所有路查询到的所有 chunk 对应的 score
+        rrf_merge_results: List[Tuple[Dict[str, Any], float]] = self._rrf_merge(
+            rrf_inputs, self._rrf_k, self._top_k
+        )
+
+        # 5. 获取 rrf_chunks（只取文档，不要分数）
+        rrf_chunks = [doc for doc, _ in rrf_merge_results]
+        self.logger.info(f"RRF 融合完成，返回 {len(rrf_chunks)} 条结果")
+
+        # 6. 记录分数范围（便于调试）
+        if rrf_merge_results:
+            scores = [s for _, s in rrf_merge_results]
+            self.logger.info(f"分数范围: [{min(scores):.6f}, {max(scores):.6f}]")
+
+        # 7. 更新 state
+        state['rrf_chunks'] = rrf_chunks
+        return state
+
+
+03-掌柜智库_RRF节点_合并去重排序
+
+    def _rrf_merge(self, rrf_inputs, _rrf_k, _top_k) -> List[Tuple[Dict[str, Any], float]]:
+        """
+        利用 RRF 公式计算每一个文档的总得分
+
+        Args:
+            rrf_inputs: 各路的搜索结果 + 权重
+            _rrf_k: 平滑参数，通常取 60
+            _top_k: 合并完之后返回的文档数
+
+        Returns:
+            合并以及排序后的文档列表
+        """
+        chunk_scores = {}  # 存放所有 chunk 的 RRF 计算后的分数值
+        chunk_data = {}    # 存放所有 chunk 的文档数据
+
+        for rrf_input, weight in rrf_inputs:
+            for i, doc in enumerate(rrf_input, 1):
+                chunk_id = doc.get('chunk_id')
+                if not chunk_id:
+                    continue
+
+                # RRF 公式: score += weight / (k + rank)
+                chunk_scores[chunk_id] = chunk_scores.get(chunk_id, 0.0) + weight / (_rrf_k + i)
+
+                # 使用 setdefault 保留首次遇到的文档版本
+                chunk_data.setdefault(chunk_id, doc)
+
+        # 按得分降序排序动态截取前 top_k 条
+        sorted_results = sorted(
+            [(chunk_data[chunk_id], score) for chunk_id, score in chunk_scores.items()],
+            key=lambda x: x[1],#根据score进行排序
+            reverse=True
+        )
+
+        return sorted_results[:_top_k] if _top_k else sorted_results
+
+04-掌柜智库_RRF节点_测试
+
+    # ================================================================== #
+    #                        测试入口                                     #
+    # ================================================================== #
+
+    if __name__ == "__main__":
+        print("=" * 60)
+        print("开始测试: RRF 融合节点")
+        print("=" * 60)
+
+        # 模拟两路检索结果
+        # chunk_1 命中 2 路（预期最高分）
+        # chunk_2 命中 2 路
+        # chunk_3, chunk_4 各命中 1 路
+        mock_state = {
+            "embedding_chunks": [
+                {"entity": {"chunk_id": "chunk_1", "content": "向量搜索结果#1"}},
+                {"entity": {"chunk_id": "chunk_2", "content": "向量搜索结果#2"}},
+                {"entity": {"chunk_id": "chunk_3", "content": "向量搜索结果#3"}},
+            ],
+            "hyde_embedding_chunks": [
+                {"entity": {"chunk_id": "chunk_2", "content": "HyDE搜索结果#1"}},
+                {"entity": {"chunk_id": "chunk_1", "content": "HyDE搜索结果#2"}},
+                {"entity": {"chunk_id": "chunk_4", "content": "HyDE搜索结果#3"}},
+            ],
+        }
+
+        print("【输入状态】:")
+        print(f"  embedding_chunks: {len(mock_state['embedding_chunks'])} 条")
+        print(f"  hyde_embedding_chunks: {len(mock_state['hyde_embedding_chunks'])} 条")
+        print("-" * 60)
+
+        rrf_node = RrfNode()
+        result = rrf_node.process(mock_state)
+
+        print("\n【融合结果】:")
+        for i, chunk in enumerate(result["rrf_chunks"], 1):
+            print(f"[{i}] {chunk.get('chunk_id')} - {chunk.get('content')}")
+
+        print("-" * 60)
+        print("测试完成")
+
+
+
+
+
+
+
+
+
+
+
+
+
+06-掌柜智库_Rerank节点_基础理论知识
+
+    0.传统稀疏 vs BGE-M3 稀疏
+
+        特性              传统稀疏（BM25/SPLADE）             BGE-M3 稀疏向量
+        -------------------------------------------------------------------
+        权重来源           词频统计（TF-IDF）                  神经网络学习到的权重
+        词汇维度           固定词典                            学习到的词汇表
+        语义能力          ❌ 纯词面匹配                      ✅ 有一定语义泛化能力
+        匹配方式           精确词匹配                          以匹配同义/近义 token
+
+    1.交叉编码器（Cross-Encoder）与 双塔编码器（Bi-Encoder）的对比
+
+                         双塔（Bi-Encoder）                    交叉编码器（Cross-Encoder）
+            ---------------------------------------------------------------------------------
+            代表          BGE-M3 Embedding                     FlagReranker
+            输入          Query 和 Doc 分别编码                  Query + Doc 拼接后一起编码
+            交互深度       无交互，只在最后算余弦相似度              每一层注意力都做深度交互
+            速度          快（doc 可预计算缓存）                  慢（每对都要重新推理）
+            精度          一般                                  高
+            用途          大规模检索（百万级）                     精排（几十到几百条）
+
+    2.BERT / RoBERTa
+
+        它们是交叉编码器（如 FlagReranker）的 底层 Transformer 架构。
+        BERT（Bidirectional Encoder Representations from Transformers）
+        Google 2018 年提出，核心创新是 双向注意力——每个 token 同时看到左右两边的上下文
+
+    3.BERT / RoBERTa 与 FlagReranker 的关系
+
+           FlagReranker（bge-reranker-large）
+                ↓ 底层架构
+           RoBERTa-large（24层 Transformer）
+                ↓ 输入方式
+           [CLS] Query [SEP] Document [SEP]
+                ↓ 取 [CLS] 向量
+           线性分类头 → 相关性得分
+
+    4.为什么不能直接用交叉编码器做检索？
+
+        1) 假设知识库有 10 万条文档：
+
+            双塔：query 编码 1 次（1 次推理），然后跟 10 万条预计算好的向量做矩阵乘法 → 毫秒级
+
+            交叉编码器：query + 每条 doc 拼接 → 推理 10 万次 → 几十秒甚至几分钟
+
+        2) 所以标准做法是 两阶段架构：
+
+            阶段1: 双塔粗排（BGE-M3 Embedding + 向量检索）
+
+               从 100,000 条中筛出 ~50 条候选
+                            ↓
+            阶段2: 交叉编码精排（FlagReranker）
+
+               对 50 条候选逐一打分，取 top_k
+
+    5.咱们的项目排序策略就是上述两阶段架构：
+
+        向量检索（BGE-M3 稠密向量）  ──┐
+                                    ├──→ RRF 融合 → ~10 条候选
+        HyDE 检索（BGE-M3 稠密向量）──┘
+                                            ↓
+                                  FlagReranker 精排
+                                  （Query + 每条 doc 拼接打分）
+                                            ↓
+                                  断崖检测 → 动态截取 top_k
+
+07-掌柜智库_Rerank节点_重排序模型的使用
+
+    --------下载模型 start-----------------------------------------------------------------------------------------
+    增加测试类(下载模型)： 01_test_bge_rerank_model.py
+
+        from modelscope import snapshot_download
+
+        local_dir = snapshot_download(model_id="BAAI/bge-reranker-large",
+                                      local_dir="D:\\models\\modelscope_cache\\models\\BAAI\\BAAI\\bge-reranker-large")
+
+        print(local_dir)
+    --------下载模型 end----------------------------------------------------------------------------------------
+
+    --------测试模型 start-----------------------------------------------------------------------------------------
+    增加测试类(重排序模型)：02_test_bge_reranker.py
+
+        from FlagEmbedding import FlagReranker
+
+        reranker = FlagReranker(
+            # model_name_or_path="BAAI/bge-reranker-large",
+            model_name_or_path="D:\\models\\modelscope_cache\\models\\BAAI\\BAAI\\bge-reranker-large",
+            device="cuda",  # GPU 加速
+            use_fp16=True  # 半精度推理
+        )
+
+        # 计算相关性得分
+        pairs = [
+            ["什么是万用表？", "万用表是一种测量电压、电流、电阻的仪器"],
+            ["什么是万用表？", "今天天气很好"]
+        ]
+        scores = reranker.compute_score(pairs)
+        # 输出: [0.9234, 0.0156]  高分 = 高相关
+        print(scores)
+        #[7.8984375, -9.484375]
+    ----------测试模型 end---------------------------------------------------------------------------------------
+
+08-掌柜智库_Rerank节点_编码实现1
+    def _merge_multi_source_docs(self, state: QueryGraphState) -> List[Dict[str, Any]]:
+        """合并本地 RRF 文档和 Web 搜索文档"""
+        final_docs = []
+
+        for rrf_doc in (state.get('rrf_chunks') or []):
+            if not isinstance(rrf_doc, dict):
+                continue
+            content = rrf_doc.get('content', '').strip()
+            if not content:
+                continue
+            title = rrf_doc.get('title', '').strip()
+            chunk_id = rrf_doc.get('chunk_id')
+            format_rrf_doc = self._format_rrf_docs(
+                content=content, title=title, chunk_id=chunk_id, source="local"
+            )
+            final_docs.append(format_rrf_doc)
+
+        for web_doc in (state.get('web_search_docs') or []):
+            if not isinstance(web_doc, dict):
+                continue
+            content = web_doc.get('content', '') or web_doc.get('snippet', '').strip()
+            if not content:
+                continue
+            title = web_doc.get('title', '').strip()
+            url = web_doc.get('url', '').strip()
+            format_web_doc = self._format_rrf_docs(
+                content=content, title=title, url=url, source="web"
+            )
+            final_docs.append(format_web_doc)
+
+        self.logger.info(f"收集到准备进行 Rerank 精排的文档 {len(final_docs)}")
+        return final_docs
+
+    def _format_rrf_docs(self, content: str, title: str = "", chunk_id=None,
+                        url: str = "", source: str = "") -> Dict[str, Any]:
+        return {
+            "content": content,
+            "title": title,
+            "chunk_id": chunk_id,
+            "url": url,
+            "source": source
+        }
+
+09-掌柜智库_Rerank节点_编码实现2
+    增加客户端：clients.py
+        """
+        BGE-M3重排序模型客户端：
+        """
+        _bge_m3_rerank_client: Optional[FlagReranker] = None
+        _bge_m3_rerank_lock = threading.Lock()
+
+        @classmethod
+        def get_bge_m3_rerank_client(cls) -> FlagReranker:
+            return cls._get_or_create("_bge_m3_rerank_client", cls._bge_m3_rerank_lock, cls._create_bge_m3_rerank_client)
+
+        @classmethod
+        def _create_bge_m3_rerank_client(cls) -> FlagReranker:
+            try:
+                model_name_or_path = cls._require_env("BGE_RERANKER_LARGE")
+                device = cls._require_env("BGE_DEVICE")
+                fp16_str = cls._require_env("BGE_FP16")
+                fp16 = fp16_str.lower() in ("true","1")
+
+                reranker = FlagReranker(
+                    model_name_or_path=model_name_or_path,
+                    #model_name_or_path="D:\\models\\modelscope_cache\\models\\BAAI\\BAAI\\bge-reranker-large",
+                    device=device,  # GPU 加速
+                    use_fp16=fp16  # 半精度推理
+                )
+                logger.info(f"bge_m3_rerank客户端初始化成功")
+                return reranker
+            except EnvironmentError:
+                raise
+            except Exception as e:
+                logger.error(f"bge_m3_rerank客户端初始化失败:{e}")
+                raise ConnectionError(f"bge_m3_rerank客户端创建失败:{e}") from e
+    精排：
+        def _rerank_merged_docs(self, user_query: str, merged_multi_docs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+            """使用 Reranker 模型对文档进行精排"""
+            if not merged_multi_docs:
+                return []
+
+            rerank_client = AIClients.get_bge_m3_rerank_client()
+            if rerank_model is None:
+                self.logger.error("重排序模型获取失败")
+                return []
+
+            query_doc_content_pairs = [(user_query, doc.get('content')) for doc in merged_multi_docs]
+
+            try:
+                rerank_scores = rerank_client.compute_score(sentence_pairs=query_doc_content_pairs)
+
+                # 单文档防护
+                if isinstance(rerank_scores, (float, int)):
+                    rerank_scores = [rerank_scores]
+
+                score_doc = [{**doc, "score": score} for doc, score in zip(merged_multi_docs, rerank_scores)]
+                sorted_score_docs = sorted(score_doc, key=lambda x: x["score"], reverse=True)
+                return sorted_score_docs
+
+            except Exception as e:
+                self.logger.error(f"Rerank 重排序失败: {str(e)}")
+                return [{**doc, "score": None} for doc in merged_multi_docs]
+
+10-掌柜智库_Rerank节点_测试代码
+
+
+11-掌柜智库_Rerank节点_动态top_k设置的原因分析
+
+    一、静态 top_k 的核心矛盾
+
+        场景	            问题表现	                        结果影响
+        ---------------------------------------------------------------------
+        top_k 设置过大	1. LLM 上下文过长
+                        2. 引入噪声数据	                计算资源浪费 + 幻觉加剧
+        top_k 设置过小	1. 关键信息缺失
+                        2. 知识覆盖不足	                回答片面化 + 事实性错误
+
+
+
+13-掌柜智库_Rerank节点_断崖检测_原理分析
+
+
+    第一断崖 vs 最大断崖
+
+        维度             第一断崖截断           最大断崖截断
+        ------------------------------------------------------
+        扫描方式          从前往后，遇到即停       全量扫描，取最大落差
+        返回数量          偏少                  偏多
+        核心倾向          精度优先               召回优先
+        抗尾部噪声         强                    弱（最大断崖可能在末尾）
+        LLM token消耗     低                    高
+        实现复杂度         低（找到即 break）      低（遍历取 max）
+
+
+    适用场景
+        场景              第一断崖        最大断崖
+        ----------------------------------------------
+        知识库问答            ✅
+
+        客服辅助检索          ✅
+
+        商品搜索             ✅
+
+        法律/医疗检索         ✅
+
+        探索性/调研查询                    ✅
+
+        内容推荐/信息流                    ✅
+
+        文档聚类分组                       ✅
+
+    第一断崖 = "找到分界线就停" → 精准优先，适合问答检索
+    最大断崖 = "找到最陡的崖才停" → 召回优先，适合探索调研
+
+
+14-掌柜智库_Rerank节点_断崖检测_编码实现
+
+    #自定义归一化函数
+    @staticmethod #避免实例方法调用时第一个参数传入self
+    def _sigmoid(score: float) -> float:
+        """sigmoid归一化，将( -∞ , +∞ )   映射到 （0,1）
+            exp(x) 就是以自然常数 e=2.71828 为底的指数函数
+            exp(10) ≈ 22026  →  1 / (1 + 22026) ≈ 0.0000454  ≈ 0
+            exp(-10) ≈ 0.0000454  →  1 / (1 + 0.0000454) ≈ 0.99995  ≈ 1
+        """
+        return 1.0 / (1.0 + math.exp(-score))
+
+
+    关键点
+    self.xxx() 这种调用方式，Python 永远会自动把 self 塞进第一个参数，不管你方法定义里有没有写 self。
+    所以只有三种正确写法：
+    写法                           说明
+    加 self 参数                   普通实例方法：def _sigmoid(self, score)
+    加 @staticmethod               静态方法：self 不会被传入
+    用类名调用                      RerankNode._sigmoid(score) 不走实例绑定
+
+    你这里 _sigmoid 不依赖任何实例属性，最合理的做法就是加 @staticmethod。
+
+15-掌柜智库_Rerank节点_断崖检测_编码实现_总结
+
+===============================================================
+面试题：
+
+1.RRF
+
+    核心价值？
+        - 去重：同一文档可能在多路中被召回
+        - 共识放大：多路都命中的文档应该排在前面
+        - 互补性：不同检索方式捕获不同语义维度的相关性
+    优势：
+        - 无需标准化             只看排名，不看原始分数
+        - 抗噪声                 平滑常数 k 防止头部排名过度主导
+        - 鼓励共识               多路命中的文档得分更高
+        - 惩罚离散               只在少数路径命中的文档得分较低
+
+    RRF 的核心优势在于"多路都命中的文档排名更高"，等权让这个机制自然发挥作用。
+
+
+2.向量检索和HyDE检索比较
+
+    **两者的互补性：**
+
+        1. 向量检索：擅长"精准匹配"场景    擅长捕捉用户查询和文档之间的直接语义相似性
+        2. HyDE 检索：擅长"表述差异"场景   通过假设性文档扩展了查询的语义空间
+
+3.最大断崖和第一断崖的优缺点

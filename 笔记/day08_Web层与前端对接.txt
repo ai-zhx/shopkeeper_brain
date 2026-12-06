@@ -1,0 +1,503 @@
+====day08=========================================================
+
+
+今日任务：
+
+    - 文件导入流程与前端页面对接
+
+        扩展课件\掌柜智库项目_导入_Web层与前端对接.md
+
+        - 上传PDF/MD，本地/MinIO 双写
+        - 后台任务（BackgroundTasks）异步执行
+        - 状态轮询
+        - 统计各节点耗时并反馈给前端
+        - FastAPI 框架核心概念（路由、依赖注入）
+        - Pydantic 模型
+
+    - MongoDB
+
+        扩展课件\MongoDB入门实践课件.md
+
+
+01-掌柜智库_对接Web_搭建FastAPI框架
+
+    Http:  超文本传输协议
+
+        url  ：
+            http://192.168.6.170:80/contextpath/resourcename?name=zhangsan&age=22&age=23
+            https://192.168.6.170:80/contextpath/resourcename
+
+        method:   get  post   put    delete
+
+            get和post请求区别：
+
+                get:
+                    没有请求体：数据拼接在url后面    ?name=zhangsan&age=222
+                    长度有限制
+                    不安全
+
+                post:
+                    有请求体：
+                    数据大小没有限制
+                    安全
+
+        200 成功
+        400  数据参数错误
+        404 资源找不到
+        403 无权限
+        405 请求方法不对
+        500 服务器内部错误(异常)
+        ...
+
+                请求头：
+                    浏览器向服务器发送请求时携带的额外信息。
+                响应头：
+                    服务器返回结果给客户端时携带的额外信息。
+
+        API接口文档：用于后端接口测试。
+            http://localhost:8000/docs
+
+    import os.path
+
+    import uvicorn
+    from fastapi import FastAPI, UploadFile, Depends, BackgroundTasks
+    from fastapi.staticfiles import StaticFiles
+    from fastapi.middleware.cors import CORSMiddleware
+
+    from knowledge.core.paths import get_front_page_dir
+    from knowledge.schema.upload_schema import UploadResponse,TaskStatusResponse
+    from knowledge.service.upload_service import UpLoadService
+    from knowledge.core.deps import get_upload_file_service
+    from knowledge.utils.task_util import get_task_info
+
+
+    # 1. 创建fastapi实例
+    # 2. 注册路由（将上传请求以及查询导入任务的请求注册到fastapi实例上）
+    # 3. 利用uvicorn服务器启动fastapi
+
+
+    def create_app():
+        """
+        创建FastAPI实例
+        Returns:
+        FastAPI实例
+        """
+
+        # 1. 实例化
+        app = FastAPI(description="掌柜智库导入的应用", version="v1.0")
+
+        # 4. 注册路由
+        register_router(app)
+
+        # 5. 返回fastapi实例
+        return app
+
+
+    def register_router(app: FastAPI):
+
+        @app.get("/")
+        def hello_world():
+            return {"flag": "success"}
+
+        # 1. 上传请求
+        @app.post("/upload")
+        def upload_endpoint():
+            """
+            处理文件的上传
+            上传文件的原始名字：万用表的使用.pdf
+            Returns:
+            """
+           pass
+
+        @app.get("/status")
+        def get_task_status_endpoint():
+            """
+            查询上传任务：
+            """
+            pass
+
+
+    if __name__ == '__main__':
+        # param1:fastapi实例
+        # param2:启动的服务器地址
+        # param3:启动的服务端口
+        uvicorn.run(app=create_app(), host="0.0.0.0", port=8000, log_level="info")
+
+    ----------可能得bug参考---------------------------------------------------------------------
+    TypeError: _patch_asyncio.<locals>.run() got an unexpected keyword argument 'loop_factory'
+
+    根本原因：PyCharm 调试器（pydevd）与 uvicorn 版本不兼容
+    你安装的 uvicorn 版本较新（0.34+），其内部调用了 asyncio.run(..., loop_factory=...)，这是 Python 3.12+ 新增的参数
+    PyCharm 调试器在启动时会 monkey-patch asyncio.run()，但其补丁函数没有接受 loop_factory 参数，导致 TypeError
+    注意：这个错误只在 PyCharm Debug 模式下出现，命令行直接运行不会报错。
+
+        安装一个不依赖 loop_factory 的旧版本
+        pip install "uvicorn<0.34.0"
+
+    AttributeError: '_thread.RLock' object has no attribute '_recursion_count'
+    这是 multiprocess 库在 Windows 解释器关闭时的已知 bug，不影响程序功能，可忽略。
+    -------------------------------------------------------------------------------------------
+
+
+02-掌柜智库_对接Web_Pydantic数据模型
+
+    ---------------------------------------------------------------
+    from pydantic import BaseModel, Field, ValidationError
+
+    class Student(BaseModel):
+        name: str = Field(..., description="姓名")          # 必填    ...  是必填的意思
+        age: int = Field(..., description="年龄")            # 必填
+        score: float = Field(default=0.0, description="成绩") # 选填，默认0.0
+
+    # 1. 正常创建
+    s1 = Student(name="张三", age=18, score=95.5)
+    print(s1)
+    # name='张三' age=18 score=95.5 email=None
+
+    # 2. 转成字典
+    print(s1.model_dump())
+    # {'name': '张三', 'age': 18, 'score': 95.5}
+
+    # 3. 转成 JSON 字符串
+    print(s1.model_dump_json())
+    # {"name":"张三","age":18,"score":95.5,"email":null}
+
+    # 4. 自动类型转换：字符串 "20" → int 20
+    s2 = Student(name="李四", age="20")
+    print(s2.age, type(s2.age))   # 20  <class 'int'>
+
+    # 5. 类型校验失败：直接报错
+    try:
+        Student(name="王五", age="不是数字")
+    except ValidationError as e:
+        print(e)  # age - Input should be a valid integer
+
+    # 6. 缺少必填字段 ───
+    try:
+        s4 = Student(age=18)  # 缺少必填的 name
+    except ValidationError as e:
+        print(e)
+        # name - Field required
+
+    # 7. 多余字段自动丢弃
+    s3 = Student(name="赵六", age=22, hobby="篮球")
+    print(s3.model_dump())
+    # {'name': '赵六', 'age': 22, 'score': 0.0}   ← hobby 被丢弃了
+
+    # 8. 从字典创建（模拟后端返回数据
+    data = {"name": "孙七", "age": 19, "score": 85, "email": "sun7@test.com"}
+    s6 = Student(**data)  # ** 解包字典，等价于 Student(name="孙七", age=19, ...)
+    print(s6)
+
+    ---------------------------------------------------------------
+    from typing import List, Dict
+    from pydantic import BaseModel, Field
+
+    class UploadResponse(BaseModel):
+        """文件上传响应 —— POST /upload 返回"""
+        message: str = Field(..., description="响应消息")
+        task_id: str = Field(..., description="任务ID")
+
+    class TaskStatusResponse(BaseModel):
+        """任务状态响应 —— GET /status/{task_id} 返回"""
+        status: str = Field(..., description="任务状态")
+        done_list: List[str] = Field(..., description="已完成节点列表")
+        running_list: List[str] = Field(..., description="正在运行节点列表")
+        durations: Dict[str, float] = Field(default={}, description="各节点耗时(秒)")
+
+
+03-掌柜智库_对接Web_CORS跨域配置
+
+    # 跨域配置
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],  # ← 和 credentials=True 冲突
+        allow_credentials=False,  # 自定义cookies Authorization  tsl客户端证书信息
+        allow_methods=["*"],  # ← 和 credentials=True 冲突  GET(获取资源)  POST(新增)  DELETE（删除） PUT（修改）
+        allow_headers=["*"],  # ← 和 credentials=True 冲突   自定义的头字段 token  content-type:application/json
+    )
+
+04-掌柜智库_对接Web_导入工具类和挂载静态导入页面
+
+    -----------------------------------------------------------------
+    #挂载静态文件（import.html）
+    page_dir = get_front_page_dir()
+
+    if page_dir and os.path.exists(page_dir):
+        app.mount("/front", StaticFiles(directory=page_dir))
+
+    -----------------------------------------------------------------
+    新增： /knowledge/core/paths.py
+
+        import os
+
+        # 项目根目录（.当前目录 ..上一层目录）
+        KNOWLEDGE_ROOT=os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+
+        # 本地文件存储基础目录
+        LOCAL_BASE_DIR = os.path.join(KNOWLEDGE_ROOT, "temp_data")
+
+        # 前端页面静态资源目录
+        FRONT_PAGE_DIR = os.path.join(KNOWLEDGE_ROOT, "front")
+
+        def get_local_base_dir() -> str:
+            """获取本地文件存储基础目录"""
+            return LOCAL_BASE_DIR
+
+
+        def get_front_page_dir() -> str:
+            """获取前端静态页面目录"""
+            return FRONT_PAGE_DIR
+
+    新增： /knowledge/front/import.html
+
+05-掌柜智库_对接Web_封装service逻辑以及依赖项
+
+    https://fastapi.tiangolo.com/zh/
+
+    FastAPI ->  学习 ->  教程 -> 用户指南 ->  请求文件
+
+    /knowledge/schema/upload_schema.py          2.1.4 Pydantic 数据模型
+
+        from typing import List, Dict
+        from pydantic import BaseModel, Field
+
+        class UploadResponse(BaseModel):
+            """文件上传响应 —— POST /upload 返回"""
+            message: str = Field(..., description="响应消息")
+            task_id: str = Field(..., description="任务ID")
+
+        class TaskStatusResponse(BaseModel):
+            """任务状态响应 —— GET /status/{task_id} 返回"""
+            status: str = Field(..., description="任务状态")
+            done_list: List[str] = Field(..., description="已完成节点列表")
+            running_list: List[str] = Field(..., description="正在运行节点列表")
+            durations: Dict[str, float] = Field(default={}, description="各节点耗时(秒)")
+
+    FastAPI ->  学习 -> 高级用户指南 ->  高级依赖项
+
+        ----------------------------------------------------------------
+        from functools import cache
+        from knowledge.services.import_file_service import ImportFileService
+        @cache
+        def get_import_file_service() -> ImportFileService:
+            return ImportFileService()
+        ----------------------------------------------------------------
+        @cache     # 缓存注解(单例缓存重复利用:避免多例造成OOM)
+        @lru_cache # 缓存注解(淘汰机制：当缓存的数据量达到一定的阈值 根据lru算法将其缓存数据淘汰掉)
+
+
+        @app.post("/upload", response_model=UploadResponse)
+        async def upload_file_endpoint(
+            file: UploadFile = File(...),
+            service: ImportFileService = Depends(get_import_file_service)
+        ):
+
+
+06-掌柜智库_对接Web_利用FastAPI运行后台任务框架编码实现
+
+    FastAPI ->  学习 ->  教程 -> 用户指南 ->  后台任务
+
+        @app.post("/upload", response_model=UploadResponse)
+        async def upload_file_endpoint(
+            background_tasks: BackgroundTasks,
+            file: UploadFile = File(...),
+            service: ImportFileService = Depends(get_import_file_service)
+        ):
+            # 1. 上传文件（本地 + MinIO）
+            task_id, file_dir, import_file_path = service.process_upload_file(file)
+
+            # 2. 将耗时的图谱流程放入后台任务
+            background_tasks.add_task(service.run_import_graph, task_id, file_dir, import_file_path)
+
+            # 3. 立即返回 task_id，前端开始轮询
+            return UploadResponse(message="文件上传成功", task_id=task_id)
+
+07-掌柜智库_对接Web_文件上传业务层编码实现_将文件上传到本地
+
+    import_file_service.py
+
+        def get_base_dir(self) -> str:
+            # %Y%m%d:年月日
+            # %Y:四位 %y:两位
+            return os.path.join(get_local_base_dir(), datetime.now().strftime("%Y%m%d"))
+
+        class ImportFileService:
+
+            def process_upload_file(self, file: UploadFile) -> Tuple[str, str, str]:
+                """
+                处理上传文件：
+                1. 生成 task_id，构建归档目录
+                2. 标记 upload_file 节点为运行中
+                3. 保存文件到本地磁盘
+                4. 同步上传到 MinIO
+                5. 标记 upload_file 节点完成
+                6. 返回 (task_id, file_dir, import_file_path)
+                """
+                date_dir = self.get_date_dir()
+                task_id = str(uuid.uuid4())
+                file_dir = os.path.join(date_dir, task_id)
+
+                add_running_task(task_id, "upload_file")
+                import_file_path = self._save_upload_file_to_local(file, file_dir)
+                self._save_upload_file_to_minio(import_file_path, file)
+                add_done_task(task_id, "upload_file")
+
+                return task_id, file_dir, import_file_path
+
+           def _save_upload_file_to_local(self, file: UploadFile, file_dir: str) -> str:
+                """
+                保存文件到临时目录
+                Args:
+                    file: 文件上传对象
+                    file_dir: 上传文件的目录
+
+                Returns:
+
+                """
+                # 1. 创建文件的归属目录
+                os.makedirs(file_dir, exist_ok=True)
+
+                # 2. 构建导入文件的路径
+                import_file_path = os.path.join(file_dir, file.filename)
+
+                # 3. 写入
+                try:
+                    with  open(import_file_path, "wb") as f:
+                        # shutil.copyfileobj() 不同的操作系统以及不同python版本都可以分批次的写入（windows版本以及3.7以上的sdk版本:1Mb）
+                        shutil.copyfileobj(file.file, f)
+                except IOError as e:
+                    logger.info(f"{file.filename}写入临时目录失败 原因:{str(e)}")
+                    raise FileProcessingError(message=f"{file.filename}写入临时目录失败 原因:{str(e)}")
+
+                # 4. 返回导入的文件路径
+                return import_file_path
+
+08-掌柜智库_对接Web_文件上传业务层编码实现_将文件上传到MinIO_编码实现
+
+    def _save_upload_file_to_minio(self, import_file_path: str, filename: str):
+        """
+        Args:
+            import_file_path:  上传文件的地址
+            filename: 上传文件的名字
+        Returns:
+        """
+
+        # 1. 获取minio客户端
+        try:
+            minio_client = StorageClients.get_minio_client()
+        except ConnectionError as e:
+            logger.error(f"MinIO客户端获取失败 原因:{str(e)}")
+            return
+
+        # 2. 获取minio相关信息
+        bucket_name = os.getenv('MINIO_BUCKET_NAME')
+        object_name = f"origin_files/{datetime.now().strftime('%Y%m%d')}/{filename}"
+
+        # 3. 上传
+        try:
+            minio_client.fput_object(bucket_name, object_name, import_file_path)
+        except Exception as e:
+            logger.error(f"{filename}上传到MinIO失败 原因：{str(e)}")
+
+09-掌柜智库_对接Web_文件上传业务层编码实现_main_graph流程_编码实现
+
+
+
+10-掌柜智库_对接Web_文件上传业务层编码实现_上传任务节点追踪_的工具类解读
+
+    Dict 是"描述类型"用的（给静态检查工具看的），dict 是"创建数据"用的（给 Python 运行时用的）。 Python 3.9+ 之后，注解中也可以直接用 dict[str, int]，typing.Dict 逐渐被替代。
+
+    utils/task_util.py   详细介绍
+
+    knowledge/api/import_router.py
+
+        from knowledge.utils.task_util import get_task_info
+        @app.get("/status/{task_id}")
+        def get_task_status_endpoint(task_id: str):
+            """
+            查询上传任务：前端会轮训的调用查询上传任务状态结构。（1.5s轮训一次）
+            # 轮询:1.性能 2.实时性
+            # 1.5s--->实时性一般、性能相比极短时间轮询高很多。（节点很耗时）
+            Returns:
+            """
+
+            task_info = get_task_info(task_id)
+
+            return TaskStatusResponse(**task_info)
+
+11-掌柜智库_对接Web_文件上传业务层编码实现_任务节点追踪编码实现_以及测试流程
+
+    def run_import_graph(self, task_id: str, import_file_path: str, file_dir: str):
+        """
+        运行整个图谱流程
+        Args:
+            task_id:
+            import_file_path:
+            file_dir:
+        Returns:
+        """
+
+        # 1. 更新任务状态为processing
+        update_task_status(task_id, TASK_STATUS_PROCESSING)
+
+        # 2. 定义运行graph流程的状态
+        graph_state = {
+            "task_id": task_id,
+            "import_file_path": import_file_path,
+            "file_dir": file_dir
+        }
+
+        # stream:迭代整个graph图状态可以得到每一个节点的事件(节点的名字以及节点操作完state之后的新状态)
+        # 3. 运行整个导入图状态
+        try:
+            for event in import_app.stream(graph_state):
+                for key, value in event.items():
+                    logger.info(f"当前正在执行的节点--->{key}")
+
+            # 3.1 更新任务为已完成
+            update_task_status(task_id, TASK_STATUS_COMPLETED)
+        except Exception as e:
+            logger.error(f"[{task_id}] 执行导入过程中出现异常 原因{str(e)}")
+
+            # 3.2 更新任务为失败
+            update_task_status(task_id, TASK_STATUS_FAILED)
+
+
+    完整测试，通过界面上传pdf文件
+
+    注意：
+        1.minio 上传pdf文件、上传的图片，修改桶访问权限：private -> public
+
+        2.console警告 - 了解：
+            You're using a XLMRobertaTokenizerFast tokenizer. Please note that with a fast tokenizer,
+            using the `__call__` method is faster than using a method to encode the text followed by a call to
+            the `pad` method to get a padded encoding.
+
+            该提示是 Hugging Face transformers 库的性能优化建议，旨在利用 Fast Tokenizer‌（基于 Rust 的 tokenizers 库）的内部优化机制。‌
+
+            核心建议
+                ‌推荐做法‌：直接调用 tokenizer 实例（即 __call__ 方法），将文本、填充（padding）和截断（truncation）参数一次性传入。
+                ‌低效做法‌：先单独调用 encode() 获取 ID，再单独调用 pad() 进行填充。这种分步操作会触发多次 Python 层循环和中间对象创建，无法发挥 Fast Tokenizer 的批量处理优势。‌
+            含义
+                BGE-M3 模型内部使用了 XLMRobertaTokenizerFast（快速分词器）。该提示建议：
+                方式                                           效率
+                tokenizer(text) （__call__ 方法）              ✅ 更快，推荐
+                tokenizer.encode(text) + tokenizer.pad()      ❌ 较慢
+
+                这不是错误
+                这是一条来自 HuggingFace transformers 库的性能提示（Info），不是错误，不影响程序运行。
+                是否需要修复？
+                不需要修复。 原因：
+                这是 BGEM3EmbeddingFunction（pymilvus 内置）内部的实现细节，不是你的代码直接控制的
+                这只是性能优化建议，功能完全正常
+                日志级别是 INFO，不是 ERROR 或 WARNING
+
+
+12-掌柜智库_MongoDB_的概念
+13-掌柜智库_MongoDB_的CRUD命令操作
+14-掌柜智库_MongoDB_的CRUD对接Python客户端操作
+15-掌柜智库_MongoDB_完整案例演示
+
+
+

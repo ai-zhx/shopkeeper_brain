@@ -1,0 +1,24 @@
+# Web service
+fastapi
+uvicorn
+python-multipart
+python-dotenv
+
+# PyTorch (CUDA 12.8)
+#--extra-index-url https://download.pytorch.org/whl/cu128
+torch
+torchvision
+
+# AI and workflow
+openai
+minio
+langchain-openai
+langchain-text-splitters
+langgraph
+grandalf
+pymilvus[model]
+sentence-transformers
+FlagEmbedding
+pymongo
+mineru[all]
+openai-agents

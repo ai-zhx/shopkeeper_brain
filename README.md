@@ -69,7 +69,7 @@ BGE Reranker 重排
 | --- | --- |
 | Web 服务 | FastAPI、Uvicorn、SSE |
 | 工作流编排 | LangGraph |
-| 大语言模型 | OpenAI 兼容接口、LangChain OpenAI |
+| 大语言模型 | Qwen3.5（通过兼容接口调用） |
 | 向量模型 | BGE-M3 |
 | 重排序模型 | BGE Reranker Large |
 | 向量数据库 | Milvus |
@@ -106,7 +106,7 @@ BGE Reranker 重排
 - Milvus
 - MongoDB
 - MinIO
-- OpenAI 兼容的大语言模型接口
+- Qwen3.5 大语言模型接口（兼容 OpenAI 协议）
 - 本地 BGE-M3 embedding 模型
 - 本地 BGE Reranker 模型
 
@@ -137,8 +137,10 @@ copy knowledge\.env.example knowledge\.env
 
 ```dotenv
 OPENAI_API_KEY=your-api-key
-OPENAI_API_BASE=https://your-openai-compatible-endpoint/v1
-LLM_DEFAULT_MODEL=your-model-name
+OPENAI_API_BASE=https://your-compatible-endpoint/v1
+LLM_DEFAULT_MODEL=qwen3.5
+VL_MODEL=qwen3.5
+ITEM_MODEL=qwen3.5
 
 BGE_M3_PATH=/path/to/bge-m3
 BGE_RERANKER_LARGE=/path/to/bge-reranker-large
